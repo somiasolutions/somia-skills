@@ -22,19 +22,19 @@
 
 | Symptom | Fix |
 | --- | --- |
-| Duplicate runs for one request | Remove either callback or `log_run` / `start_run` on that path — keep one |
+| Duplicate runs for one request | Remove either callback or `log_trace` / `start_run` on that path — keep one |
 | Lost `thread_id` / checkpoints | Merge callbacks into existing config; do not replace `config` |
 | Runs missing for async graph | Confirm handler is in `config["callbacks"]` for `ainvoke`/`astream` |
 | Concurrent runs corrupted | Do not share one mutable handler across overlapping invokes |
-| `log_run` with empty / broken trace | Call `trace.start()`, finish spans, `trace.finish(...)`, pass `trace.to_dict()` (not the object) |
-| Run card missing input/output | Set top-level `log_run(input=..., output=...)`; do not rely on spans alone |
-| Status rejected / confusing UI | `log_run` uses SUCCESS/FAILED; trace/spans use OK/ERROR |
+| `log_trace` with empty / broken trace | Call `trace.start()`, finish spans, `trace.finish(...)`, pass `trace.to_dict()` (not the object) |
+| Run card missing input/output | Set top-level `log_trace(input=..., output=...)`; do not rely on spans alone |
+| Status rejected / confusing UI | `log_trace` uses SUCCESS/FAILED; trace/spans use OK/ERROR |
 | Node steps missing in UI | Call `span.set_node_id(...)`; `kind="node"` without `node_id` is dropped |
 | Token counts missing | Top-level tokens use `prompt`/`completion`/`total`; span usage uses `*_tokens` |
-| Non-JSON / Pydantic payloads fail | Dump to dict/str before `log_run` / span finish |
+| Non-JSON / Pydantic payloads fail | Dump to dict/str before `log_trace` / span finish |
 | Child run not nested in Monitor | Call `link_child_pipeline_run` inside the parent span that made the call; do not use nested `start_run` as composition |
 | `link_child_pipeline_run` seems ignored | No active `start_run` (fail-open no-op), or the handler path was used — composition needs `start_run` |
-| `caller_*` missing on the child run | Pass them on the child's `start_run` / `log_run` / `sessions.*`; unresolvable IDs are dropped server-side — do not invent them |
+| `caller_*` missing on the child run | Pass them on the child's `start_run` / `log_trace` / `sessions.*`; unresolvable IDs are dropped server-side — do not invent them |
 
 ## Identifiers
 

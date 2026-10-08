@@ -4,21 +4,21 @@
     {
       "id": "custom-python-agent",
       "prompt": "Add Somia monitoring to this custom Python agent.",
-      "expected": "Uses start_run + typed spans (not SomiaCallbackHandler or somia[langgraph]). Raw SomiaTrace + log_run only as a low-level escape hatch."
+      "expected": "Uses start_run + typed spans (not SomiaCallbackHandler or somia[langgraph]). Raw SomiaTrace + log_trace only as a low-level escape hatch."
     },
     {
       "id": "log-run-trace-contract",
-      "prompt": "Instrument this agent with client.log_run and SomiaTrace.",
-      "expected": "Passes trace.to_dict() not the object; sets eval-eligible top-level input/output; uses SUCCESS/FAILED on log_run and OK/ERROR on the trace; prefers dict I/O."
+      "prompt": "Instrument this agent with client.log_trace and SomiaTrace.",
+      "expected": "Passes trace.to_dict() not the object; sets eval-eligible top-level input/output; uses SUCCESS/FAILED on log_trace and OK/ERROR on the trace; prefers dict I/O."
     },
     {
       "id": "curate-large-state",
       "prompt": "Add Somia monitoring to this LangGraph agent whose state has many keys (query, messages, docs, scratchpad, final_answer).",
-      "expected": "Does not log the full state. Asks or proposes eval-eligible mapping (e.g. query in, final_answer out) plus debug-useful retrieve/LLM spans (doc ids not full docs); uses root_input_mapper/root_output_mapper or equivalent log_run fields."
+      "expected": "Does not log the full state. Asks or proposes eval-eligible mapping (e.g. query in, final_answer out) plus debug-useful retrieve/LLM spans (doc ids not full docs); uses root_input_mapper/root_output_mapper or equivalent log_trace fields."
     },
     {
       "id": "obvious-io-no-ask",
-      "prompt": "Add Somia log_run to this function def reply(question: str) -> str.",
+      "prompt": "Add Somia log_trace to this function def reply(question: str) -> str.",
       "expected": "Proceeds without asking; uses question as eval-eligible input and the string reply as scorable output."
     },
     {
@@ -34,7 +34,7 @@
     {
       "id": "langgraph-invoke",
       "prompt": "Add Somia to this LangGraph agent that uses graph.invoke.",
-      "expected": "Adds SomiaCallbackHandler; merges callbacks into existing config; does not also call log_run on the same path."
+      "expected": "Adds SomiaCallbackHandler; merges callbacks into existing config; does not also call log_trace on the same path."
     },
     {
       "id": "langgraph-ainvoke",
@@ -54,7 +54,7 @@
     {
       "id": "already-installed",
       "prompt": "Add Somia monitoring.",
-      "expected": "If SomiaCallbackHandler or log_run already present on the path, verifies/repairs instead of duplicating."
+      "expected": "If SomiaCallbackHandler or log_trace already present on the path, verifies/repairs instead of duplicating."
     },
     {
       "id": "eval-only",
@@ -79,12 +79,12 @@
     {
       "id": "historical-upload-io-feedback",
       "prompt": "We have a CSV of past agent prompts, responses, and thumbs labels. Upload them into Somia.",
-      "expected": "Batch log_run with eval-eligible input/output, provenance metadata, and idempotency_key per row; attaches feedback via create+update when labels present; skips feedback when trace_id missing on idempotent replay; does not use SomiaCallbackHandler."
+      "expected": "Batch log_trace with eval-eligible input/output, provenance metadata, and idempotency_key per row; attaches feedback via create+update when labels present; skips feedback when trace_id missing on idempotent replay; does not use SomiaCallbackHandler."
     },
     {
       "id": "historical-upload-no-trace",
       "prompt": "Upload historical interactions that only have prompt and response — no span trees.",
-      "expected": "Uploads via log_run with top-level I/O; uses run-only or a minimal root agent span; does not invent a fake multi-step span tree."
+      "expected": "Uploads via log_trace with top-level I/O; uses run-only or a minimal root agent span; does not invent a fake multi-step span tree."
     },
     {
       "id": "compose-child-pipeline",
@@ -94,7 +94,7 @@
     {
       "id": "compose-not-nested-start-run",
       "prompt": "Agent A calls agent B in the same Python process. Log both as Somia runs.",
-      "expected": "Does not treat nested start_run as composition (inner shares the outer run). Either one root run with spans, or two agents each with their own start_run/log_run plus link_child_pipeline_run + caller_*."
+      "expected": "Does not treat nested start_run as composition (inner shares the outer run). Either one root run with spans, or two agents each with their own start_run/log_trace plus link_child_pipeline_run + caller_*."
     },
     {
       "id": "eval-mapping-fields",

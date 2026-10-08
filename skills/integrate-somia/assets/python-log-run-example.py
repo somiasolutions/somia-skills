@@ -4,11 +4,11 @@ Use for non-LangGraph agents, or LangGraph graphs that call custom LLMs/tools
 (not LangChain callbacks). Keep Somia failures fail-open.
 
 Contract (start_run implements this):
-- One user-visible execution → one log_run.
+- One user-visible execution → one log_trace.
 - Top-level input/output on the run card AND mirrored on the root span.
 - Prefer eval-eligible input/output (replayable as validation examples / agent_fn)
   and debug-useful spans (what/how). Ask if that mapping is non-obvious.
-- log_run status: SUCCESS|FAILED; trace/span status: OK|ERROR.
+- log_trace status: SUCCESS|FAILED; trace/span status: OK|ERROR.
 - Prefer JSON-serializable dicts for input/output.
 """
 

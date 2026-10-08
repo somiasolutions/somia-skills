@@ -3,7 +3,7 @@ name: integrate-somia
 description: >-
   Integrates the Somia Python SDK (`somia`) into agent repositories. Use when
   installing or configuring Somia, logging runs with start_run /
-  SomiaClient.log_run / SomiaTrace, adding SomiaCallbackHandler to LangGraph,
+  SomiaClient.log_trace / SomiaTrace, adding SomiaCallbackHandler to LangGraph,
   linking child pipeline runs (link_child_pipeline_run, caller_run_id),
   attaching feedback on traces (client.traces.feedback), uploading historical /
   past runs or traces (backfill), running client.eval (including mapping_input,
@@ -72,12 +72,14 @@ asks — but **shape** monitoring so that path stays open.
    the installed package (`inspect`) when they differ from this skill.
 4. Pick exactly one primary integration path (see decision table).
 5. One user-visible agent execution → one Somia root run. Do not dual-instrument
-   the same path with both `SomiaCallbackHandler` and `log_run` / `start_run`.
+   the same path with both `SomiaCallbackHandler` and `log_trace` / `start_run`.
 6. For manual monitoring prefer `start_run` + `node_span` / `llm_span` /
-   `tool_span`. If using raw `log_run`: pass `trace.to_dict()` (never the
+   `tool_span`. If using raw `log_trace`: pass `trace.to_dict()` (never the
    object); set top-level `input`/`output`; use `SUCCESS`/`FAILED` on the run
    and `OK`/`ERROR` on the trace. Read the run construction contract in
    `references/monitoring.md`.
+   `log_run` remains a deprecated alias and should only be used for backward
+   compatibility.
 7. Calling another Somia agent or hosted pipeline is a **child run**, not a
    nested `start_run` in the same process. Link it with
    `link_child_pipeline_run` on the parent span; pass `caller_*` on the child.
@@ -99,7 +101,7 @@ asks — but **shape** monitoring so that path stays open.
 
 | Identifier | Type | Use for |
 | --- | --- | --- |
-| `agent_slug` | string, e.g. `"support-bot"` | External agents: `log_run`, `SomiaCallbackHandler`, local eval |
+| `agent_slug` | string, e.g. `"support-bot"` | External agents: `log_trace`, `SomiaCallbackHandler`, local eval |
 | `agent_id` (numeric) | int, e.g. `123` | Internal hosted pipelines: `sessions.*`, server-side eval |
 
 Local eval takes `agent_id="my-slug"` and the SDK forwards it as `agent_slug` on
@@ -129,8 +131,8 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
 | Somia not installed / not configured | Setup | `references/setup.md`, `references/privacy-and-security.md` |
 | LangGraph (or LangChain callback-compatible) agent | `SomiaCallbackHandler` | `references/monitoring.md`, `references/sdk-api.md` |
 | Custom / non-LangGraph agent | `start_run` + typed spans | `references/monitoring.md` (run construction contract), `references/sdk-api.md` |
-| User wants feedback on a trace (thumbs, rating, ground truth) | `client.traces.feedback` after `log_run` | `references/feedback.md`, `references/sdk-api.md` |
-| User wants to upload past / historical runs or traces | Batch `log_run` + optional feedback | `references/historical-upload.md`, `references/feedback.md` |
+| User wants feedback on a trace (thumbs, rating, ground truth) | `client.traces.feedback` after `log_trace` | `references/feedback.md`, `references/sdk-api.md` |
+| User wants to upload past / historical runs or traces | `log_traces` / `import_traces_from_file` first; per-row `log_trace` only when needed | `references/historical-upload.md`, `references/feedback.md` |
 | User asks to validate / eval / dataset experiment | `client.eval` | `references/evaluations.md`, `references/sdk-api.md` |
 | Dataset field names ≠ `agent_fn` fields | Local eval + `mapping_input` / `input_fields` | `references/evaluations.md` |
 | Already-produced `{input, output}` rows to score | `client.eval(runs=...)` (ad-hoc) | `references/evaluations.md` |
@@ -166,7 +168,7 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
   for debugging multi-step behavior when applicable.
 - Missing credentials produce documented fail-open or clear errors — no invented keys.
 - No secrets committed.
-- Re-running this skill would not add a second handler or second `log_run` on the same path.
+- Re-running this skill would not add a second handler or second `log_trace` on the same path.
 - Child Somia calls (when applicable) use `link_child_pipeline_run` on the parent
   span; nested `start_run` was not used as a second root.
 

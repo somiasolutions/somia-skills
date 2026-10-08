@@ -60,7 +60,7 @@ Once installed, the agent will automatically use this skill when relevant — fo
 
 - Setting up Somia monitoring in a Python agent
 - Wiring `SomiaCallbackHandler` into LangGraph
-- Logging runs with `start_run` / `SomiaTrace` / `log_run`
+- Logging runs with `start_run` / `SomiaTrace` / `log_trace`
 - Linking child pipeline runs with `link_child_pipeline_run`
 - Attaching feedback on traces
 - Uploading historical runs
