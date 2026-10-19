@@ -15,8 +15,51 @@
 | `AuthError` / 401 | Check `SOMIA_API_KEY` |
 | `ValueError: workspace_id is required` | Set `SOMIA_WORKSPACE_ID` (integer), or pass `workspace_id` explicitly to monitoring APIs |
 | `ValueError: SOMIA_WORKSPACE_ID must be an integer` | Use an integer value for `SOMIA_WORKSPACE_ID` (for example `7`) |
-| Monitoring silently skipped | Ensure `SOMIA_AGENT_SLUG` (or legacy `SOMIA_AGENT_ID`) and API key; check `SOMIA_MONITORING_ENABLED` |
+| Monitoring silently skipped | Ensure `SOMIA_AGENT_SLUG` (or legacy `SOMIA_AGENT_ID`) and API key; check `SOMIA_MONITORING_ENABLED`; look for `Somia monitoring skipped` / `Somia rejected run` warnings on the `somia` logger |
 | Wrong environment | Confirm `SOMIA_BASE_URL` |
+
+## API errors
+
+Monitoring is **fail-open**: `start_run` and `SomiaCallbackHandler` never raise
+when Somia rejects a run. The rejection shows up in two places:
+
+- the app logs, as one warning on the `somia` logger, e.g.
+  `Somia rejected run (missing_output): Output is required for SUCCESS runs. Hint: ...`
+  (set `SOMIA_DEBUG=true` to add stack traces);
+- the Somia setup wizard (**Monitor → Set up logging**), which lists rejected
+  attempts with the fix.
+
+Direct `client.log_trace` calls and `somia verify` raise / print the error. Every
+`ApiError` has `status_code`, `code`, `message`, `hint` and `field`; 422s are
+`UnprocessableEntityError` (a `BadRequestError`). Codes returned by
+`POST /v1/external/runs`:
+
+| HTTP | `code` | Cause | Fix |
+| --- | --- | --- | --- |
+| 422 | `missing_input` | Run sent without input (`None`, `""`, `{}`, `[]`) | Pass the agent input: `start_run(input, ...)` / `log_trace(input=...)` |
+| 422 | `missing_output` | `SUCCESS` run without output | `run.submit_success(output=...)` / `log_trace(output=...)`; use `submit_failure` / `status="FAILED"` when the agent failed |
+| 422 | `invalid_status` | `status` is not `SUCCESS` / `FAILED` | Use `SUCCESS` or `FAILED` (run level); `OK` / `ERROR` are for traces and spans only |
+| 422 | `invalid_environment` | Environment label not accepted | Use a short label such as `production` / `staging` in `SOMIA_ENVIRONMENT` or `environment=` |
+| 422 | `invalid_tags` | `tags` is not a list of short strings | Pass `tags=["support", ...]` |
+| 422 | `invalid_metadata` | `metadata` is not a JSON object | Pass a dict of JSON-serializable values |
+| 422 | `invalid_end_user_id` | `end_user_id` not accepted | Pass a short string id (`str(user.id)`) |
+| 422 | `missing_workspace_id` | No workspace id sent | Set `SOMIA_WORKSPACE_ID` or pass `workspace_id=` |
+| 422 | `missing_agent_slug` | No agent slug sent | Set `SOMIA_AGENT_SLUG` or pass `agent_slug=` |
+| 422 | `invalid_request` | Any other validation error | Read `message` and `field` |
+| 404 | `workspace_not_found` | Workspace does not exist or the key cannot access it | Copy the workspace id from Somia → Monitor → Set up logging; use a key from the same organization |
+| 400 | `invalid_request` | Somia could not store the run as sent | Read `message`; check `agent_version`, `session_id`, `occurred_at` |
+| 401 | — | Missing / invalid / revoked API key | Fix `SOMIA_API_KEY` |
+
+Start with `somia verify`: it prints the destination (API host, workspace,
+agent slug, environment, version) and the exact error.
+
+## Test runs
+
+| Symptom | Fix |
+| --- | --- |
+| Runs arrive but KPIs, charts, alerts or online eval ignore them | They are tagged `somia:test` — unset `SOMIA_TEST_RUN` in production |
+| Test run not in the Traces list | Expected: filter Traces by the `somia:test` tag |
+| Setup wizard keeps waiting | Check the app logs for a `Somia rejected run` warning, confirm `SOMIA_TEST_RUN=true` reached the process, and that workspace / slug match the wizard's destination |
 
 ## Instrumentation bugs
 
@@ -67,6 +110,7 @@ If installed `somia` differs from this skill's `sdk-doc-version` (`0.1.0a4`):
 ## Verify
 
 ```bash
+somia verify                                  # one test execution to the configured destination
 python scripts/verify_integration.py --offline
 python scripts/verify_integration.py --live   # needs real credentials
 ```
