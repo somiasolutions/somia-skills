@@ -115,6 +115,13 @@ There is **no** context-manager or decorator wrapper for runs. Build a
 
 `client.log_run(...)` remains as a deprecated alias to `client.log_trace(...)`.
 
+Required by the API: `input` always; `output` unless `status="FAILED"`;
+`status` is `SUCCESS` or `FAILED` (case-insensitive). Otherwise the call raises
+`UnprocessableEntityError` with a `code` (see "Errors"). `trace` is optional.
+
+With `SOMIA_TEST_RUN` truthy, `somia:test` is merged into `tags` (deduped,
+order kept). `log_traces` does the same for each trace dict.
+
 
 ### `client.log_traces` — log a collection of traces from Python rows
 
@@ -452,10 +459,58 @@ graph.invoke(inputs, config=config)
 
 Catch from `somia`:
 
-- `BadRequestError`, `AuthError`, `PermissionDeniedError`, `NotFoundError`
+- `BadRequestError`, `UnprocessableEntityError` (HTTP 422, subclass of
+  `BadRequestError`), `AuthError`, `PermissionDeniedError`, `NotFoundError`
 - `RateLimitError`, `ServiceUnavailableError`, `ServerError`
 - `TransportError`, `StreamParseError`
 - Base: `SomiaError`, `ApiError`
+
+Every `ApiError` exposes:
+
+| Attribute | Type | Notes |
+| --- | --- | --- |
+| `status_code` | `int` | HTTP status |
+| `message` | `str` | Human-readable reason |
+| `code` | `str \| None` | Machine code, e.g. `missing_output`, `workspace_not_found` (see `references/troubleshooting.md` → "API errors") |
+| `hint` | `str \| None` | Actionable fix suggested by the API |
+| `field` | `str \| None` | Offending request field, when known |
+| `response_body` | `Any` | Raw (truncated) body |
+
+`str(err)` → `"HTTP 422 missing_output: Output is required for SUCCESS runs. Hint: ..."`
+(the code and hint parts are omitted when the API does not send them).
+
+```python
+from somia import ApiError
+
+try:
+    client.log_trace(agent_slug="support-bot", input={"q": "hi"}, output={"a": "ok"})
+except ApiError as exc:
+    print(exc.code, exc.message, exc.hint)
+```
+
+`start_run` / `SomiaCallbackHandler` stay fail-open: they never raise, and log a
+warning `Somia rejected run (<code>): <message> Hint: <hint>` on the `somia`
+logger instead.
+
+## CLI — `somia verify`
+
+Installed with the package (`[project.scripts]`). Available in SDK versions
+newer than `0.1.0a4`; check with `somia --help`.
+
+```bash
+somia verify [--agent-slug S] [--workspace-id N] [--environment E] [--agent-version V]
+```
+
+- Defaults come from `SOMIA_AGENT_SLUG`, `SOMIA_WORKSPACE_ID`,
+  `SOMIA_ENVIRONMENT`, `SOMIA_AGENT_VERSION`; credentials from `SOMIA_API_KEY`
+  / `SOMIA_BASE_URL`.
+- Sends one sample execution tagged `somia:test` (input
+  `{"question": "Somia connection check"}`, output `{"answer": "ok"}`, metadata
+  `{"source": "somia verify"}`) via `POST /v1/external/runs`.
+- Prints the destination (API host, workspace id, agent slug, environment,
+  version), then `run_id` / `trace_id`.
+- Exit codes: `0` accepted; `1` API error (prints code, message, hint) or
+  network failure; `2` missing / invalid configuration.
 
 ## Environment variables
 
@@ -463,9 +518,13 @@ Catch from `somia`:
 | --- | --- | --- |
 | `SOMIA_API_KEY` | yes | — |
 | `SOMIA_BASE_URL` | no | `https://platform.somiasolutions.com/api` |
+| `SOMIA_WORKSPACE_ID` | for monitoring | integer workspace id (or pass `workspace_id=`) |
 | `SOMIA_AGENT_SLUG` | for monitoring | preferred external slug |
 | `SOMIA_AGENT_ID` | legacy | alias for slug in some projects |
-| `SOMIA_AGENT_VERSION` | no | version string |
-| `SOMIA_MONITORING_ENABLED` | no | `"true"` / `"false"` |
+| `SOMIA_AGENT_VERSION` | no | version string; read by `start_run` and `somia verify` |
+| `SOMIA_ENVIRONMENT` | no | environment label (e.g. `production`); read by `start_run` and `somia verify` — pass `environment=` to `log_trace` / `SomiaCallbackHandler` |
+| `SOMIA_MONITORING_ENABLED` | no | `"true"` / `"false"` (default on; `start_run` only) |
+| `SOMIA_TEST_RUN` | no | truthy (`1`/`true`/`yes`/`on`) → `somia:test` tag merged into every run from `log_trace`, `log_traces`, `start_run`, `SomiaCallbackHandler`. Setup/debug only |
+| `SOMIA_DEBUG` | no | truthy → SDK warnings include stack traces |
 | `SOMIA_DATASET_ID` | for local eval | UUID from dashboard |
 | `SOMIA_PROFILE_ID` | for eval | UUID from dashboard |

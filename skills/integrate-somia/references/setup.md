@@ -60,20 +60,58 @@ Minimum for monitoring:
 - `SOMIA_WORKSPACE_ID` (integer; required by `log_trace` / `start_run` /
   `SomiaCallbackHandler`)
 
-Optional: `SOMIA_BASE_URL`, `SOMIA_AGENT_VERSION`,
-`SOMIA_MONITORING_ENABLED`.
+Optional:
+
+- `SOMIA_BASE_URL` — API base URL (default `https://platform.somiasolutions.com/api`).
+- `SOMIA_AGENT_VERSION` — version label attached to each run.
+- `SOMIA_ENVIRONMENT` — environment label attached to each run (for example
+  `production`, `staging`). Read by `start_run` and `somia verify`; pass
+  `environment=` explicitly to `log_trace` / `SomiaCallbackHandler`.
+- `SOMIA_MONITORING_ENABLED` — `start_run` only sends runs when truthy
+  (default `true`).
+- `SOMIA_TEST_RUN` — set to `true` **only while setting up or debugging**. Every
+  run is tagged `somia:test` and kept out of production numbers (see
+  `references/monitoring.md` → "Test mode"). Leave it unset or commented out in
+  `.env.example` and in production.
 
 For evals: `SOMIA_DATASET_ID`, `SOMIA_PROFILE_ID` (UUIDs from the Somia UI).
 
-## Connectivity smoke check (optional)
+## Verify the connection
 
-Only with real credentials available locally (never invent them):
+Only with real credentials available locally (never invent them). Two steps:
+
+1. **Check the destination** with the SDK CLI. It sends one sample execution
+   tagged `somia:test` and prints the API host, workspace id, agent slug,
+   environment and version, then the result:
+
+   ```bash
+   somia verify
+   # or override the env defaults:
+   somia verify --agent-slug support-bot --workspace-id 42 --environment staging --agent-version 2.4.0
+   ```
+
+   Exit codes: `0` accepted, `1` rejected or unreachable (prints the error
+   `code`, message and hint — see `references/troubleshooting.md` → "API
+   errors"), `2` missing or invalid configuration.
+
+2. **Run your own agent once in test mode**, so the real integration path is
+   checked (input, output, metadata and trace as your code sends them):
+
+   ```bash
+   SOMIA_TEST_RUN=true python path/to/your_agent_entrypoint.py
+   ```
+
+   Then ask the user to confirm in **Somia → Monitor → Set up logging** that
+   the test execution arrived with the expected artifacts. Rejected attempts
+   are listed there too.
+
+`somia verify` ships with SDK versions newer than `0.1.0a4`. If the installed
+version has no `somia` command, fall back to a cheap authenticated call:
 
 ```python
 from somia import SomiaClient
 
 with SomiaClient.from_env() as client:
-    # cheap authenticated call if available in the installed version, e.g.:
     next(client.workspaces.iter_all(per_page=1), None)
 ```
 

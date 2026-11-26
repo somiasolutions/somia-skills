@@ -7,13 +7,14 @@ description: >-
   linking child pipeline runs (link_child_pipeline_run, caller_run_id),
   attaching feedback on traces (client.traces.feedback), uploading historical /
   past runs or traces (backfill), running client.eval (including mapping_input,
-  input_fields, ad-hoc runs=), calling hosted Somia sessions, or troubleshooting
-  Somia monitoring. Triggers on Somia, SOMIA_API_KEY, SOMIA_AGENT_SLUG,
-  SomiaClient, SomiaCallbackHandler, SomiaTrace, start_run, SomiaRun, node_span,
-  llm_span, tool_span, link_child_pipeline_run, caller_pipeline_id,
-  mapping_input, input_fields, feedback, historical upload, backfill,
-  integrate-somia. Do not use for generic LangGraph explanations unrelated to
-  Somia.
+  input_fields, ad-hoc runs=), calling hosted Somia sessions, verifying
+  production logging (test mode, somia verify), or troubleshooting Somia
+  monitoring and API error codes. Triggers on Somia, SOMIA_API_KEY,
+  SOMIA_AGENT_SLUG, SOMIA_TEST_RUN, SomiaClient, SomiaCallbackHandler,
+  SomiaTrace, start_run, SomiaRun, node_span, llm_span, tool_span,
+  link_child_pipeline_run, caller_pipeline_id, mapping_input, input_fields,
+  feedback, historical upload, backfill, somia verify, integrate-somia. Do not
+  use for generic LangGraph explanations unrelated to Somia.
 metadata:
   author: somia
   version: "0.1.0"
@@ -154,7 +155,8 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
 7. Add env placeholders to `.env.example` — never real secrets.
 8. Add or update tests when the project already has them.
 9. Run formatter / type checker / tests when available.
-10. Run `scripts/verify_integration.py --offline` when practical.
+10. Run `scripts/verify_integration.py --offline` when practical; with real
+    credentials, also `somia verify` and one `SOMIA_TEST_RUN=true` execution.
 11. Review the diff for duplicated instrumentation, over-broad logged state, and
     exposed data.
 
@@ -171,6 +173,12 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
 - Re-running this skill would not add a second handler or second `log_trace` on the same path.
 - Child Somia calls (when applicable) use `link_child_pipeline_run` on the parent
   span; nested `start_run` was not used as a second root.
+- Runs always send `input`, and `output` unless the run is `FAILED` (Somia
+  rejects them otherwise).
+- When real credentials are available: `somia verify` succeeds, then the agent
+  runs once with `SOMIA_TEST_RUN=true` and the user confirms the test execution
+  in Somia → Monitor → Set up logging (`references/setup.md` → "Verify the
+  connection"). `SOMIA_TEST_RUN` is not enabled in production config.
 
 ## Final report
 

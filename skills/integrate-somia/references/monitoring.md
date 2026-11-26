@@ -446,6 +446,33 @@ with node_span("call_retriever"):
 
 ---
 
+## Required run fields
+
+Somia rejects runs it cannot evaluate (HTTP 422 with a `code`; see
+`references/troubleshooting.md` → "API errors"):
+
+- `input` is **always** required (not `None`, `""`, `{}` or `[]`).
+- `output` is required unless the run is `FAILED` (`submit_failure` /
+  `status="FAILED"`).
+- `status` must be `SUCCESS` or `FAILED`.
+- The trace is optional: input/output criteria still run without it; criteria
+  that need a trace are skipped.
+
+`start_run` / `SomiaCallbackHandler` are fail-open: a rejected run is logged as
+a `Somia rejected run (<code>) ...` warning and the agent keeps running.
+
+## Test mode
+
+Set `SOMIA_TEST_RUN=true` while setting up or debugging. The SDK tags every run
+`somia:test` (from `log_trace`, `log_traces`, `start_run` and the handler — no
+code change needed). Test runs are excluded from online evaluation, Monitor
+KPIs, charts and alerts, and from the default Traces list (filter by the tag to
+see them). Use it to send one real execution and confirm it in **Somia →
+Monitor → Set up logging**; never enable it in production. `somia verify` sends
+a sample test execution without running the agent.
+
+---
+
 ## Recommended metadata (conventions)
 
 `metadata` on `log_trace` / the handler is an **arbitrary dict**. Suggested keys:
