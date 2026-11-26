@@ -89,15 +89,15 @@ def check_dependency(report: Report) -> None:
         import inspect
         from somia import SomiaClient
 
-        sig = str(inspect.signature(SomiaClient.log_run))
+        sig = str(inspect.signature(SomiaClient.log_trace))
         if "agent_slug" not in sig:
             report.add(
-                "warn", "signature", f"log_run signature unexpected: {sig}"
+                "warn", "signature", f"log_trace signature unexpected: {sig}"
             )
         else:
-            report.add("ok", "signature", "SomiaClient.log_run has agent_slug")
+            report.add("ok", "signature", "SomiaClient.log_trace has agent_slug")
     except Exception as exc:
-        report.add("warn", "signature", f"could not inspect log_run: {exc}")
+        report.add("warn", "signature", f"could not inspect log_trace: {exc}")
 
 
 def check_secrets(root: Path, report: Report) -> None:
@@ -131,7 +131,7 @@ def check_secrets(root: Path, report: Report) -> None:
 def check_instrumentation(root: Path, report: Report) -> None:
     files = _iter_python_files(root)
     callback_files: list[str] = []
-    log_run_files: list[str] = []
+    trace_logging_files: list[str] = []
     start_run_files: list[str] = []
     link_files: list[str] = []
     replace_config = False
@@ -148,15 +148,20 @@ def check_instrumentation(root: Path, report: Report) -> None:
     for path in files:
         text = _read(path)
         rel = str(path.relative_to(root))
-        # SDK implementation itself calls log_run from the handler — skip it.
+        # SDK implementation itself calls log_trace/log_run from the handler — skip it.
         if "class SomiaCallbackHandler" in text:
             continue
         if not _is_app_code(rel):
             continue
         if "SomiaCallbackHandler" in text:
             callback_files.append(rel)
-        if re.search(r"\.log_run\s*\(", text):
-            log_run_files.append(rel)
+        if (
+            re.search(r"\.log_trace\s*\(", text)
+            or re.search(r"\.log_run\s*\(", text)
+            or re.search(r"\.log_traces\s*\(", text)
+            or re.search(r"\.import_traces_from_file\s*\(", text)
+        ):
+            trace_logging_files.append(rel)
         if re.search(r"\b(start_run|start_aisa_run)\s*\(", text):
             start_run_files.append(rel)
         if "link_child_pipeline_run" in text:
@@ -166,7 +171,7 @@ def check_instrumentation(root: Path, report: Report) -> None:
             if "SomiaCallbackHandler" in text or "somia" in text.lower():
                 replace_config = True
 
-    manual_files = sorted(set(log_run_files) | set(start_run_files))
+    manual_files = sorted(set(trace_logging_files) | set(start_run_files))
     if callback_files and manual_files:
         # Same file is a strong smell; different files may be different agents
         overlap = set(callback_files) & set(manual_files)
@@ -174,14 +179,14 @@ def check_instrumentation(root: Path, report: Report) -> None:
             report.add(
                 "error",
                 "dual_instrument",
-                "same file uses SomiaCallbackHandler and start_run/log_run: "
+                "same file uses SomiaCallbackHandler and start_run/log_trace: "
                 + ", ".join(sorted(overlap)),
             )
         else:
             report.add(
                 "warn",
                 "dual_instrument",
-                "repo has both SomiaCallbackHandler and start_run/log_run — confirm they "
+                "repo has both SomiaCallbackHandler and start_run/log_trace — confirm they "
                 "are not on the same execution path",
             )
     elif callback_files:
@@ -197,17 +202,17 @@ def check_instrumentation(root: Path, report: Report) -> None:
             "instrumentation",
             "start_run present in: " + ", ".join(start_run_files[:5]),
         )
-    elif log_run_files:
+    elif trace_logging_files:
         report.add(
             "ok",
             "instrumentation",
-            "log_run present in: " + ", ".join(log_run_files[:5]),
+            "trace logging calls present in: " + ", ".join(trace_logging_files[:5]),
         )
     else:
         report.add(
             "warn",
             "instrumentation",
-            "no application SomiaCallbackHandler, start_run, or log_run found "
+            "no application SomiaCallbackHandler, start_run, or log_trace found "
             "(ok if this repo only vendors the SDK)",
         )
 

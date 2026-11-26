@@ -9,7 +9,7 @@
 
 ## Install
 
-Default (monitoring via `start_run` / `log_run`, evals, sessions):
+Default (monitoring via `start_run` / `log_trace`, evals, sessions):
 
 ```bash
 pip install somia --pre
@@ -57,7 +57,7 @@ Minimum for monitoring:
 
 - `SOMIA_API_KEY`
 - `SOMIA_AGENT_SLUG` (external agents)
-- `SOMIA_WORKSPACE_ID` (integer; required by `log_run` / `start_run` /
+- `SOMIA_WORKSPACE_ID` (integer; required by `log_trace` / `start_run` /
   `SomiaCallbackHandler`)
 
 Optional: `SOMIA_BASE_URL`, `SOMIA_AGENT_VERSION`,

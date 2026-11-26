@@ -20,7 +20,8 @@ LANGGRAPH_RE = re.compile(r"\b(langgraph|StateGraph|CompiledStateGraph)\b")
 LANGCHAIN_RE = re.compile(r"\b(langchain|langchain_core)\b")
 SOMIA_RE = re.compile(
     r"\b(somia|SomiaClient|SomiaCallbackHandler|SomiaTrace|SomiaRun|"
-    r"start_run|node_span|llm_span|tool_span|log_run)\b"
+    r"start_run|node_span|llm_span|tool_span|log_trace|log_traces|"
+    r"import_traces_from_file|log_run)\b"
 )
 INVOKE_RE = re.compile(r"\b(ainvoke|astream|\.invoke\(|\.stream\()\b")
 CALLBACK_RE = re.compile(r"\b(callbacks|SomiaCallbackHandler|CallbackHandler)\b")
@@ -96,7 +97,7 @@ def detect(root: Path) -> dict[str, Any]:
     entrypoints: list[str] = []
     has_callbacks = False
     has_somia_code = False
-    has_log_run = False
+    has_trace_logging = False
     has_callback_handler = False
 
     for path in py_files:
@@ -111,8 +112,14 @@ def detect(root: Path) -> dict[str, Any]:
         if SOMIA_RE.search(text):
             has_somia_code = True
             entrypoints.append(rel)
-        if "log_run" in text or "start_run" in text:
-            has_log_run = True
+        if (
+            "log_trace" in text
+            or "log_traces" in text
+            or "import_traces_from_file" in text
+            or "log_run" in text
+            or "start_run" in text
+        ):
+            has_trace_logging = True
         if "SomiaCallbackHandler" in text:
             has_callback_handler = True
         if CALLBACK_RE.search(text):
@@ -138,7 +145,8 @@ def detect(root: Path) -> dict[str, Any]:
         "somia_declared": _somia_declared(root),
         "somia_installed_version": _installed_somia_version(),
         "somia_code_present": has_somia_code,
-        "has_log_run": has_log_run,
+        "has_log_run": has_trace_logging,
+        "has_trace_logging": has_trace_logging,
         "has_callback_handler": has_callback_handler,
         "existing_callbacks": has_callbacks,
         "agent_entrypoints": sorted(set(entrypoints))[:50],

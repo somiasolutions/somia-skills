@@ -15,7 +15,7 @@ Determine whether the repository should use:
 
 1. LangGraph / LangChain callbacks via `SomiaCallbackHandler`, or
 2. Manual instrumentation via `start_run` + typed spans (preferred over raw
-   `SomiaTrace` + `log_run`), or
+   `SomiaTrace` + `log_trace`), or
 3. Evaluation-only via `client.eval` (if the user only asked for evals), or
 4. Hosted sessions via `client.sessions` (if calling a Somia pipeline), or
 5. Child-pipeline linking via `link_child_pipeline_run` (if this agent calls

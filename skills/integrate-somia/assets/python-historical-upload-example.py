@@ -7,7 +7,7 @@ Contract:
 - Optional sdk-1.0 trace via SomiaTrace.to_dict() (minimal root span is fine).
 - Stable idempotency_key per source row.
 - Feedback: create text/status, then update for scores (create has no score fields).
-- Skip feedback when log_run returns no fresh trace_id (idempotent replay).
+- Skip feedback when log_trace returns no fresh trace_id (idempotent replay).
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ def upload_historical_record(
         trace.finish(status="OK")
         trace_payload = trace.to_dict()
 
-    run_result = client.log_run(
+    run_result = client.log_trace(
         agent_slug=agent_slug,
         input=user_input,
         output=agent_output,

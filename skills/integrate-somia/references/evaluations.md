@@ -188,10 +188,10 @@ eval_result.wait(timeout=600)
 ## Relationship to monitoring
 
 - Running an eval does **not** require changing observability wiring.
-- Do not add `log_run` / callback instrumentation solely because the user asked
+- Do not add `log_trace` / callback instrumentation solely because the user asked
   for an eval, unless they also asked for monitoring.
 - Local eval submits run outputs for scoring; it is not a substitute for
-  production `log_run` monitoring.
+  production `log_trace` monitoring.
 - When both exist, keep **one shared input/output contract** so production runs
   remain promotable into the validation set you eval against. Use mapping when
   the dataset shape differs from that contract — do not fork `agent_fn`.
