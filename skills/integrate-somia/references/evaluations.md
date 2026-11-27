@@ -13,7 +13,12 @@ should be shaped so it can become validation examples later, see
 Local and server evals need IDs that already exist in Somia:
 
 - `profile_id` — eval profile UUID (dashboard or `SOMIA_PROFILE_ID`)
-- `dataset_id` / `set_ids` — validation set / dataset UUID(s)
+- `dataset_id` / `set_ids` — validation set / dataset UUID(s) (dashboard or
+  `SOMIA_DATASET_ID`)
+
+`client.eval` reads `SOMIA_PROFILE_ID` and `SOMIA_DATASET_ID` itself when the
+arguments are omitted (`0.1.0a6`+); explicit arguments win and `set_ids` wins
+over either dataset source. Do not add `os.environ[...]` plumbing for them.
 
 Ad-hoc eval (`runs=`) still needs `profile_id`; `dataset_id` is optional.
 
@@ -41,12 +46,15 @@ substitute for dataset `expected_output`. Dataset `input_data` /
 
 | Mode | When | Key args |
 | --- | --- | --- |
-| Local | External agent runs in this process | `agent_fn=...`, `dataset_id=...`, `agent_id="slug"`; optional mapping |
+| Local | External agent runs in this process | `agent_fn=...`, `agent_id="slug"`, dataset (arg or env); optional mapping |
 | Ad-hoc | Already-produced `{input, output}` rows | `runs=[...]`, no `agent_fn`; `dataset_id` optional |
 | Server | Agent is a hosted Somia pipeline | no `agent_fn` / no `runs`, `agent_id=123`, `set_ids=[...]` |
+| CI gate | Block a PR when the agent gets worse | `somia eval --agent module:function --fail-under N` (see "Evaluate in CI") |
 
 Ambiguous / incomplete args raise `ValueError`. Requesting server eval for an
 external-only agent returns HTTP 400 — switch to local mode with `agent_fn`.
+Careful: with `SOMIA_DATASET_ID` set, a `client.eval(agent_id=...)` call with
+neither `agent_fn` nor `runs` becomes a **server** eval of that set.
 
 Do **not** combine `runs` with `agent_fn` or `set_ids`. Mapping args
 (`mapping_input`, `input_fields`) and `max_workers` are local-only.
@@ -74,10 +82,9 @@ def agent_fn(input_data):
 
 eval_result = client.eval(
     agent_fn=agent_fn,
-    dataset_id=os.environ["SOMIA_DATASET_ID"],
-    profile_id=os.environ["SOMIA_PROFILE_ID"],
     agent_id=os.environ["SOMIA_AGENT_SLUG"],
     agent_version=os.getenv("SOMIA_AGENT_VERSION", "local"),
+    # dataset_id / profile_id default to SOMIA_DATASET_ID / SOMIA_PROFILE_ID
 )
 eval_result.wait(timeout=600)
 ```
@@ -96,8 +103,6 @@ example’s `input_data` is handed to `agent_fn` unchanged.
 ```python
 eval_result = client.eval(
     agent_fn=agent_fn,
-    dataset_id=os.environ["SOMIA_DATASET_ID"],
-    profile_id=os.environ["SOMIA_PROFILE_ID"],
     agent_id=os.environ["SOMIA_AGENT_SLUG"],
     input_fields=[
         {"name": "question", "type": "string", "required": True},
@@ -161,7 +166,6 @@ CI artifact) and does not want the SDK to call `agent_fn`.
 ```python
 eval_result = client.eval(
     agent_id=os.environ["SOMIA_AGENT_SLUG"],
-    profile_id=os.environ["SOMIA_PROFILE_ID"],
     runs=[
         {"input": {"question": "hello"}, "output": {"answer": "hi"}},
         {"input": {"question": "bye"}, "output": {"answer": "goodbye"}},
@@ -172,18 +176,68 @@ eval_result.wait(timeout=600)
 ```
 
 `runs` must be a non-empty list. Each row is submitted as-is to
-`POST /v1/external/eval/submit`. Mapping is not applied.
+`POST /v1/external/eval/submit`. Mapping is not applied. If `SOMIA_DATASET_ID`
+is set, that dataset id is sent with the rows too.
 
 ## Server eval (hosted pipelines only)
 
 ```python
 eval_result = client.eval(
-    agent_id=123,  # numeric pipeline id
-    profile_id=os.environ["SOMIA_PROFILE_ID"],
-    set_ids=[os.environ["SOMIA_DATASET_ID"]],
+    agent_id=123,                # numeric pipeline id
+    set_ids=["set-uuid"],        # or rely on SOMIA_DATASET_ID
 )
 eval_result.wait(timeout=600)
 ```
+
+## Evaluate in CI (`somia eval`, `0.1.0a6`+)
+
+When the user wants evals in CI / to block pull requests, prefer the CLI over a
+hand-written script:
+
+```bash
+somia eval --agent my_project.agent:run --fail-under 7 --agent-version "$GITHUB_SHA" --json somia-eval.json
+```
+
+1. `--agent` is `package.module:function`, imported from the repo root and
+   called with each example's input — exactly the `agent_fn` contract (sync,
+   JSON-serializable output). Point it at the existing public entrypoint, or at
+   a small adapter module (e.g. `evals/somia_agent.py`) when the agent is async,
+   needs setup, or the dataset fields differ (the CLI has no mapping flags).
+2. Dataset, profile, slug and version come from `--dataset` / `--profile` /
+   `--agent-slug` / `--agent-version` or `SOMIA_DATASET_ID` /
+   `SOMIA_PROFILE_ID` / `SOMIA_AGENT_SLUG` / `SOMIA_AGENT_VERSION`.
+3. `--fail-under` is the user's quality bar on the Validate overall score.
+   **Ask** for it; do not invent a business threshold. Without it the job
+   still fails on a failed / refused run or when the judge scored
+   none of the examples.
+4. Use the commit SHA (or PR number) as `--agent-version` so each candidate
+   appears side by side in Validate.
+5. Exit codes: `0` passed, `1` below threshold / run failed / refused / nothing
+   scored, `2` missing configuration or the agent could not be imported.
+6. Store `SOMIA_API_KEY` as a CI **secret**; dataset / profile ids can be CI
+   variables. Never commit them.
+
+GitHub Actions template: `assets/github-actions-somia-eval.yml`. For other CI
+systems, keep the same three steps: install `somia --pre` (pinned), set the
+env vars from secrets, run `somia eval ...`.
+
+`somia eval` runs the agent in the CI job itself, so the agent's own
+dependencies and credentials (LLM keys, etc.) must be available there too.
+Mention that in the final report.
+
+## Read results back (`client.evaluations`)
+
+To compare candidates, explain a failed CI gate, or feed judge reasons to the
+assistant:
+
+```python
+runs = client.evaluations.list_runs(agent_slug="support-bot", workspace_id=42)
+run = client.evaluations.get_run(runs.items[0].eval_run_id)
+for result in run.results or []:
+    print(result.example_id, result.auto_score, result.criterion_results)
+```
+
+See `references/platform-data.md` for the full analysis loop.
 
 ## Relationship to monitoring
 
@@ -198,11 +252,14 @@ eval_result.wait(timeout=600)
 
 ## CI notes
 
-- Store `SOMIA_API_KEY`, dataset, and profile IDs as CI secrets / variables.
+- Prefer `somia eval` (above). Write a custom `client.eval` script only when
+  the user needs `mapping_input`, ad-hoc `runs=`, or custom reporting.
+- Store `SOMIA_API_KEY` as a CI secret; dataset and profile ids as variables.
 - Prefer a pinned `somia` version.
-- For local eval, lower `max_workers` if your agent hits upstream rate limits
+- Lower `--max-workers` / `max_workers` if the agent hits upstream rate limits
   (client-side concurrency only — unrelated to platform workers).
-- Fail the job on `eval_result.status == "failed"` or a minimum score threshold
-  the user defines — do not invent business thresholds.
+- In a custom script, fail the job on `eval_result.status == "failed"`, on zero
+  scored examples, or on a minimum score threshold the user defines — do not
+  invent business thresholds.
 - Inspect `mapping_coverage` in CI logs when mapping is used; treat
   `resolvable == 0` as a mapping failure, not a successful empty eval.

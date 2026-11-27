@@ -1,14 +1,27 @@
 # Somia SDK API reference
 
-Documented against SDK version **0.1.0a3** (`pip install somia --pre`).
+Documented against SDK version **0.1.0a6** (`pip install somia --pre`).
 If the installed package differs, prefer `inspect.signature(...)` on the
-installed symbols over this file.
+installed symbols over this file, and check "Feature availability" below.
 
 **Rule:** Never invent imports, parameters, or method names.
+
+## Feature availability
+
+Check the installed version first (`python -c "import somia; print(somia.__version__)"`).
+If a feature the user needs is newer than the installed SDK, propose upgrading
+(`pip install -U somia --pre`) instead of emulating it by hand.
+
+| Feature | Minimum SDK |
+| --- | --- |
+| `start_run`, typed spans, `log_trace`, `SomiaCallbackHandler`, `client.eval` (local / server), feedback | `0.1.0a4` |
+| `workspace_id` / `SOMIA_WORKSPACE_ID`, `link_child_pipeline_run` + `caller_*`, eval `mapping_input` / `input_fields` / `runs=` | `0.1.0a5` |
+| Everything else in this skill: `log_traces`, `import_traces_from_file`, `ApiError.code` / `hint` / `field`, `ConflictError`, `SOMIA_TEST_RUN`, `somia verify` (with `--discard` and its "Somia received" check), `SOMIA_PROFILE_ID` / `SOMIA_DATASET_ID` fallback in `client.eval`, `start_run(background=True)`, `SOMIA_BACKGROUND_SUBMIT`, `somia.flush()`, `somia eval` (with `--fail-under`), `client.logging`, `client.incidents`, `client.audits`, `client.traces.search` / `iter_search` / `metadata_keys` / `details`, `client.evaluations`, `client.analytics`, `revision_note` / `expected_version` on criteria and profiles, `versions()`, `restore_version()`, profile `pins` / `production_targets` / `pass_thresholds` | `0.1.0a6` |
 
 ## Package and imports
 
 ```python
+import somia                     # somia.flush(), somia.__version__
 from somia import (
     SomiaClient,
     SomiaTrace,
@@ -17,7 +30,11 @@ from somia import (
     node_span,
     llm_span,
     tool_span,
+    link_child_pipeline_run,
     clip_text,
+    flush,
+    ApiError,
+    ConflictError,
 )
 from somia.integrations import SomiaCallbackHandler  # requires somia[langgraph]
 ```
@@ -74,6 +91,7 @@ Call `client.close()` when not using a context manager.
 client.log_trace(
     *,
     agent_slug: str,
+    workspace_id: int | None = None, # required unless SOMIA_WORKSPACE_ID
     input: Any = None,               # prefer JSON-serializable dict
     output: Any = None,              # prefer JSON-serializable dict
     trace: dict | None = None,       # ALWAYS SomiaTrace(...).to_dict() — never the object
@@ -88,10 +106,16 @@ client.log_trace(
     metadata: dict | None = None,    # arbitrary key/value properties
     session_id: str | None = None,   # conversation/session key (group turns)
     idempotency_key: str | None = None,
+    caller_pipeline_id: int | None = None,   # composition: see monitoring.md
+    caller_agent_slug: str | None = None,
+    caller_run_id: str | None = None,
+    caller_span_id: str | None = None,
 ) -> dict  # run_id, trace_id, pipeline_id, agent_slug, created_at
 ```
 
-Wire: `POST /v1/external/runs`.
+Wire: `POST /v1/external/runs`. `log_trace` is always synchronous (it waits for
+Somia and raises on errors); only `start_run` and the LangGraph handler send in
+the background.
 
 Return keys used by follow-up feedback / backfill scripts:
 
@@ -199,20 +223,30 @@ Hard rules:
 client.eval(
     *,
     agent_id: str | int,
-    profile_id: str,
+    profile_id: str | None = None,    # else SOMIA_PROFILE_ID (required one way or the other)
     agent_fn: Callable[[Any], Any] | None = None,  # sync only
-    dataset_id: str | None = None,
-    set_ids: list[str] | None = None,
+    dataset_id: str | None = None,    # else SOMIA_DATASET_ID
+    set_ids: list[str] | None = None, # wins over either dataset_id source
     agent_version: str | None = None,
     pipeline_version_id: int | None = None,
-    max_workers: int | None = None,  # local eval only; default 4
+    max_workers: int | None = None,   # local eval only; default 4
+    mapping_input: dict | None = None,    # local only
+    input_fields: list | None = None,     # local only
+    force: bool = True,                   # local only: skip unresolved required fields
+    runs: list[dict] | None = None,       # ad-hoc: already-produced {input, output} rows
 ) -> EvalRunResult
 ```
 
 | Mode | Required | Behavior |
 | --- | --- | --- |
-| Local (external agent) | `agent_fn`, `dataset_id`, `agent_id` as slug string | Runs `agent_fn` in-process; submits outputs |
-| Server (hosted pipeline) | no `agent_fn`; `set_ids` or `dataset_id`; `agent_id` as pipeline id | Platform executes the pipeline |
+| Local (external agent) | `agent_fn`, dataset (arg or env), `agent_id` as slug string | Runs `agent_fn` in-process; submits outputs |
+| Ad-hoc | `runs=[...]`, no `agent_fn` / `set_ids` | Submits the rows as-is for scoring |
+| Server (hosted pipeline) | no `agent_fn` / `runs`; `set_ids` or dataset (arg or env); `agent_id` as pipeline id | Platform executes the pipeline |
+
+Mode is chosen in that order: `runs` → `agent_fn` → server. With
+`SOMIA_DATASET_ID` set, an ad-hoc eval also sends that dataset id, and a call
+with neither `runs` nor `agent_fn` becomes a **server** eval of that set — pass
+arguments explicitly when the env may be set.
 
 `max_workers` is optional and **local-only**: it caps in-process `ThreadPoolExecutor`
 concurrency when calling `agent_fn`. It is never sent to the platform. Omit it
@@ -284,14 +318,89 @@ Score contract:
 to attach scores.
 
 Related (when the user asks): `client.traces.get`, `client.traces.review`,
-`client.traces.update_labels`, `client.traces.list`, `client.traces.delete`.
+`client.traces.update_labels`, `client.traces.list(session_id)`,
+`client.traces.delete`. To find traces by filters use `client.traces.search` /
+`iter_search` (below).
+
+`start_run` does not return a `trace_id`. When a live integration must attach
+feedback right after the run, use `client.log_trace` on that path (it returns
+`trace_id`), or find the trace later with `client.traces.search`.
+
+### Data and operations namespaces (when the user asks)
+
+Usage patterns and rules: `references/platform-data.md`. Agent-level methods
+take `pipeline_id: int | None = None` positionally, **or** keyword
+`agent_slug=` + `workspace_id=` (defaulting to `SOMIA_AGENT_SLUG` /
+`SOMIA_WORKSPACE_ID`). Shown below as `<agent>`.
+
+```python
+# Logging health
+client.logging.status(<agent>, since=None) -> LoggingStatus      # latest_test, rejections
+client.logging.discard_tests(trace_ids, <agent>) -> DiscardTestsResult
+
+# Traces and evaluation results
+client.traces.search(<agent>, tags=None, environment=None, end_user_id=None, version=None,
+    status=None, occurred_from=None, occurred_to=None, metadata=None, feedback_score=None,
+    min_eval_score=None, max_eval_score=None, search=None, page=1, per_page=50) -> Page[Trace]
+client.traces.iter_search(<agent>, per_page=100, **filters) -> Iterator[Trace]
+client.traces.metadata_keys(<agent>, limit=100) -> list[str]
+client.traces.details(trace_ids) -> list[TraceDetail]           # online_evaluation, feedback, errors
+client.evaluations.list_runs(<agent>, status="finished", profile_id=None, page=1, per_page=20)
+client.evaluations.iter_runs(<agent>, status="finished", profile_id=None, per_page=50)
+client.evaluations.get_run(eval_run_id) -> EvalRun               # results[*].criterion_results
+
+# Production numbers; filters: date_from, date_to, version, environment,
+# user, feedback_score, trace_status, min_eval_score, max_eval_score
+client.analytics.quality_stats(<agent>, group_by=None, time_bucket="week",
+    compare_previous=False, threshold=None, **filters)
+client.analytics.feedback_stats(<agent>, group_by=None, time_bucket="week", compare_previous=False, **filters)
+client.analytics.runtime_error_stats(<agent>, group_by=None, time_bucket="week", compare_previous=False, **filters)
+client.analytics.feedback(<agent>, query=None, page=1, per_page=20, **filters)
+client.analytics.iter_feedback(<agent>, query=None, per_page=50, **filters)
+
+# Incidents and trace flags
+client.incidents.list(<agent>, status=None, owner_id=None, search=None, page=1, per_page=25)
+client.incidents.iter_all(<agent>, status=None, owner_id=None, search=None, per_page=100)
+client.incidents.list_open(<agent>) / people(<agent>)
+client.incidents.create(*, title, owner_id, trace_ids=None, sample_ids=None, observed=None,
+    expected=None, next_action=None, <agent>) -> IncidentChange   # .incident, .results
+client.incidents.get(id) / update(id, title=, observed=, expected=, cause=, next_action=,
+    due_date=, owner_id=) / add_traces(id, trace_ids) / remove_trace(id, trace_id)
+client.incidents.start(id) / resolve(id, *, note) / reopen(id)
+client.incidents.flag_traces(trace_ids, *, assignee_id, note=None, <agent>)
+client.incidents.unflag_traces(trace_ids, <agent>) / trace_review(trace_id, <agent>)
+
+# Production audits
+client.audits.preview(*, from_at, to_at, pipeline_version_ids=None, agent_versions=None,
+    environments=None, metadata=None, <agent>)
+client.audits.create(*, from_at, to_at, eval_profile_id, name=None, review_size=None,
+    reviewers=None, period_type=None, pipeline_version_ids=None, agent_versions=None,
+    environments=None, metadata=None, idempotency_key=None, start=False, <agent>)
+client.audits.list(<agent>, lifecycle=None) / reviewer_candidates(<agent>) / get(id)
+client.audits.start(id) / close(id) / create_revision(id) / retry_judging(id)
+client.audits.wait_until_judged(id, *, timeout=600.0, poll_interval=5.0)
+client.audits.late_runs(id) / set_reviewers(id, reviewer_ids) / assignments(id, reviewer=None)
+client.audits.reassign(id, sample_ids, *, reviewer_id) / add_review_round(id, size, idempotency_key=None)
+client.audits.report(id) / evidence(id)
+
+# Criterion and profile versions
+client.criteria.update(criterion_id, ..., revision_note=None, expected_version=None)
+client.criteria.versions(criterion_id) -> CriterionVersionHistory   # .versions (newest first), .latest_version
+client.criteria.restore_version(criterion_id, version_id, *, revision_note, expected_version=None)
+client.eval_profiles.update(profile_id, ..., pins=, production_targets=, pass_thresholds=,
+    revision_note=None, expected_version=None)
+client.eval_profiles.set_criteria(profile_id, criterion_ids, *, pins=None, revision_note=None,
+    expected_version=None)
+client.eval_profiles.versions(profile_id) -> ProfileVersionHistory
+```
 
 ### Other client attributes (out of default integrate)
 
-`validation_sets`, `criteria`, `eval_profiles`, `knowledge_bases`, `documents`,
-`workspaces`, and `pipelines` exist on `SomiaClient` but are **not** part of the
-default monitoring integration. Use them only when the user explicitly asks to
-manage those platform resources via the API.
+`validation_sets`, `knowledge_bases`, `documents`, `workspaces`, `pipelines`,
+and the create / delete methods of `criteria` and `eval_profiles` exist on
+`SomiaClient` but are **not** part of the default monitoring integration. Use
+them only when the user explicitly asks to manage those platform resources via
+the API.
 
 `client.traces.feedback` **is** in scope when the user asks for feedback or
 historical upload.
@@ -318,6 +427,12 @@ run = start_run(
     metadata: dict | None = None,
     root_span_name: str = "agent",
     environment: str | None = None,             # else SOMIA_ENVIRONMENT
+    workspace_id: int | None = None,            # else SOMIA_WORKSPACE_ID (skips upload if neither)
+    caller_pipeline_id: int | None = None,      # composition: see monitoring.md
+    caller_agent_slug: str | None = None,
+    caller_run_id: str | None = None,
+    caller_span_id: str | None = None,
+    background: bool | None = None,             # else SOMIA_BACKGROUND_SUBMIT (default off)
 )
 
 run.submit_success(output=None, *, tokens: dict | None = None) -> None
@@ -347,6 +462,32 @@ Call `span.finish(outputs=...)` when you want outputs; otherwise the span
 auto-finishes.
 
 Do **not** also attach `SomiaCallbackHandler` on the same execution path.
+
+`link_child_pipeline_run(run_id: str, *, pipeline_id: int | None = None,
+pipeline_version_id: int | None = None)` — call inside the parent span that
+made the child call. See `references/monitoring.md` → "Composing agents".
+
+### Background delivery and `somia.flush()`
+
+```python
+run = start_run(payload, background=True)   # or SOMIA_BACKGROUND_SUBMIT=true
+run.submit_success(output=answer)           # returns at once; sent from a thread
+
+somia.flush(timeout: float | None = None) -> bool   # True when nothing is pending
+```
+
+- Default (`background` off): `submit_success` / `submit_failure` wait until
+  Somia received the run (still fail-open: errors become warnings).
+- Background: the submit returns immediately. Pending runs are sent at normal
+  interpreter exit (waiting up to 5 s). Processes that are frozen or killed
+  instead of exiting (AWS Lambda, Cloud Run, Cloud Functions, Celery / RQ
+  tasks, short scripts, notebooks cells you rely on) **must** call
+  `somia.flush(timeout=...)` before returning. A timeout logs a warning on the
+  `somia` logger and returns `False`.
+- Inside a local `client.eval()` runs are always sent inline (the eval needs
+  each trace id), whatever `background` says.
+- `somia.flush()` covers `start_run`. The LangGraph handler has its own queue:
+  call `handler.flush()`.
 
 ## `SomiaTrace` / `Span`
 
@@ -423,22 +564,35 @@ SomiaCallbackHandler(
     metadata: dict | None = None,
     tags: list[str] | None = None,
     environment: str | None = None,
+    workspace_id: int | None = None,          # else SOMIA_WORKSPACE_ID (required)
     end_user_id: str | None = None,
     occurred_at: str | datetime | None = None,
     session_id: str | None = None,
     session_id_mapper: Callable[[dict], str | None] | None = None,
-    ignore_nodes: Sequence[str] | None = None,
     root_input_mapper: Callable[[Any], Any] | None = None,
     root_output_mapper: Callable[[Any], Any] | None = None,
+    scrub: Callable[[Any], Any] | None = None,  # redact every payload before sending
+    raise_on_submit_error: bool = False,
     debug: bool = False,
 )
+
+handler.flush(timeout: float | None = None) -> None
 ```
 
 - Requires `pip install "somia[langgraph]"`.
 - `raise_error = False` — monitoring failures do not fail the agent.
-- On root chain end/error, submits via `client.log_trace` on a background thread.
-- `ignore_nodes` filters out specific node names (for example, framework middleware
-  like `ModelCallLimitMiddleware`) from trace spans.
+- On root chain end/error, submits via `client.log_trace` on a background
+  thread. Call `handler.flush(timeout=...)` before the process is frozen or
+  exits, and **before closing the `SomiaClient` it uses** — closing the client
+  first drops pending runs. `somia.flush()` does not cover the handler.
+- `raise_on_submit_error=True` makes `flush()` raise (`TimeoutError` /
+  `RuntimeError`) instead of warning — for tests and scripts only, never in a
+  service.
+- `scrub` receives each JSON-safe payload (inputs, outputs, span data) and
+  returns the redacted version; if it raises, the unsanitized payload is sent
+  and a warning logged. Use it for PII redaction
+  (`references/privacy-and-security.md`).
+- There is no `ignore_nodes` parameter; do not invent one.
 - **Do not** also call `log_trace` for the same graph invocation.
 - Holds mutable per-run state; prefer a fresh handler per concurrent invoke when
   runs may overlap.
@@ -461,6 +615,8 @@ Catch from `somia`:
 
 - `BadRequestError`, `UnprocessableEntityError` (HTTP 422, subclass of
   `BadRequestError`), `AuthError`, `PermissionDeniedError`, `NotFoundError`
+- `ConflictError` (HTTP 409) — the resource's state does not allow the action
+  (resolved incident, audit lifecycle, stale `expected_version`)
 - `RateLimitError`, `ServiceUnavailableError`, `ServerError`
 - `TransportError`, `StreamParseError`
 - Base: `SomiaError`, `ApiError`
@@ -494,11 +650,11 @@ logger instead.
 
 ## CLI — `somia verify`
 
-Installed with the package (`[project.scripts]`). Available in SDK versions
-newer than `0.1.0a4`; check with `somia --help`.
+Installed with the package (`[project.scripts]`, `0.1.0a6`+); check with
+`somia --help`.
 
 ```bash
-somia verify [--agent-slug S] [--workspace-id N] [--environment E] [--agent-version V]
+somia verify [--agent-slug S] [--workspace-id N] [--environment E] [--agent-version V] [--discard]
 ```
 
 - Defaults come from `SOMIA_AGENT_SLUG`, `SOMIA_WORKSPACE_ID`,
@@ -509,8 +665,37 @@ somia verify [--agent-slug S] [--workspace-id N] [--environment E] [--agent-vers
   `{"source": "somia verify"}`) via `POST /v1/external/runs`.
 - Prints the destination (API host, workspace id, agent slug, environment,
   version), then `run_id` / `trace_id`.
+- Then prints **"Somia received"**: whether input, output,
+  metadata and trace were stored, and which online-eval criteria are skipped
+  without a trace. `verify` never sends a trace, so "Trace: no" is expected —
+  the agent's own `SOMIA_TEST_RUN=true` execution is what proves the trace.
+- `--discard` deletes the test execution after checking it.
 - Exit codes: `0` accepted; `1` API error (prints code, message, hint) or
-  network failure; `2` missing / invalid configuration.
+  network failure; `2` missing / invalid configuration. The "Somia received"
+  check never changes the exit code.
+
+## CLI — `somia eval` (CI gate, `0.1.0a6`+)
+
+```bash
+somia eval --agent package.module:function [--dataset ID] [--profile ID] [--agent-slug S]
+           [--agent-version V] [--fail-under SCORE] [--max-workers N] [--timeout SECONDS]
+           [--json PATH]
+```
+
+- `--agent` (required): the sync agent function as `package.module:function`,
+  imported from the current directory and called with each example's input —
+  the same contract as `agent_fn` in `client.eval`.
+- `--dataset`, `--profile`, `--agent-slug`, `--agent-version` default to
+  `SOMIA_DATASET_ID`, `SOMIA_PROFILE_ID`, `SOMIA_AGENT_SLUG`,
+  `SOMIA_AGENT_VERSION`. `--timeout` defaults to 1800 s; `--max-workers` to 4.
+- `--fail-under`: exit `1` when the overall score (as shown in Validate) is
+  below it.
+- `--json PATH`: also write the full result for CI artifacts.
+- Exit codes: `0` passed; `1` below the threshold, run failed, Somia refused
+  it, or the judge scored none of the examples (reasons printed);
+  `2` missing configuration or an agent that cannot be loaded.
+- No mapping flags: if dataset fields differ from the agent's, point `--agent`
+  at a small adapter function in the repo.
 
 ## Environment variables
 
@@ -526,5 +711,6 @@ somia verify [--agent-slug S] [--workspace-id N] [--environment E] [--agent-vers
 | `SOMIA_MONITORING_ENABLED` | no | `"true"` / `"false"` (default on; `start_run` only) |
 | `SOMIA_TEST_RUN` | no | truthy (`1`/`true`/`yes`/`on`) → `somia:test` tag merged into every run from `log_trace`, `log_traces`, `start_run`, `SomiaCallbackHandler`. Setup/debug only |
 | `SOMIA_DEBUG` | no | truthy → SDK warnings include stack traces |
-| `SOMIA_DATASET_ID` | for local eval | UUID from dashboard |
-| `SOMIA_PROFILE_ID` | for eval | UUID from dashboard |
+| `SOMIA_BACKGROUND_SUBMIT` | no | truthy → `start_run` sends runs from a background thread (call `somia.flush()` in serverless / workers) |
+| `SOMIA_DATASET_ID` | for local eval / `somia eval` | default validation set UUID for `client.eval` and `somia eval` |
+| `SOMIA_PROFILE_ID` | for eval / `somia eval` | default evaluation profile UUID for `client.eval` and `somia eval` |

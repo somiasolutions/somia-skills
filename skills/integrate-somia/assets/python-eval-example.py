@@ -1,7 +1,13 @@
 """Local evaluation with client.eval (external agent).
 
 Requires profile_id from the Somia dashboard (or env). Local mode also needs
-dataset_id. agent_fn must be sync and return JSON-serializable output.
+dataset_id. client.eval reads SOMIA_PROFILE_ID / SOMIA_DATASET_ID itself when
+the arguments are omitted (explicit arguments win). agent_fn must be sync and
+return JSON-serializable output.
+
+For a CI gate prefer the CLI over this script:
+  somia eval --agent my_project.agent:run --fail-under 7 --agent-version "$GITHUB_SHA"
+(see assets/github-actions-somia-eval.yml).
 
 Optional: mapping_input / input_fields remap dataset examples onto agent_fn
 fields (SDK-side only). Ad-hoc runs= submits already-produced rows.
@@ -24,20 +30,12 @@ def build_agent_fn(invoke_agent):
 
 
 def run_local_eval(*, invoke_agent) -> None:
-    dataset_id = os.environ["SOMIA_DATASET_ID"]
-    profile_id = os.environ["SOMIA_PROFILE_ID"]
     agent_slug = os.environ["SOMIA_AGENT_SLUG"]
 
-    with SomiaClient(
-        base_url=os.getenv(
-            "SOMIA_BASE_URL", "https://platform.somiasolutions.com/api"
-        ),
-        api_key=os.environ["SOMIA_API_KEY"],
-    ) as client:
+    with SomiaClient.from_env() as client:
         eval_result = client.eval(
             agent_fn=build_agent_fn(invoke_agent),
-            dataset_id=dataset_id,
-            profile_id=profile_id,
+            # dataset_id / profile_id default to SOMIA_DATASET_ID / SOMIA_PROFILE_ID
             agent_id=agent_slug,  # forwarded as agent_slug on the wire
             agent_version=os.getenv("SOMIA_AGENT_VERSION", "local"),
         )
@@ -55,8 +53,6 @@ def run_local_eval_with_mapping(*, invoke_agent) -> None:
     with SomiaClient.from_env() as client:
         eval_result = client.eval(
             agent_fn=build_agent_fn(invoke_agent),
-            dataset_id=os.environ["SOMIA_DATASET_ID"],
-            profile_id=os.environ["SOMIA_PROFILE_ID"],
             agent_id=os.environ["SOMIA_AGENT_SLUG"],
             input_fields=[
                 {"name": "question", "type": "string", "required": True},
@@ -77,8 +73,7 @@ def run_adhoc_eval(*, runs: list[dict]) -> None:
     with SomiaClient.from_env() as client:
         eval_result = client.eval(
             agent_id=os.environ["SOMIA_AGENT_SLUG"],
-            profile_id=os.environ["SOMIA_PROFILE_ID"],
-            runs=runs,
+            runs=runs,  # profile_id defaults to SOMIA_PROFILE_ID
         )
         eval_result.wait(timeout=float(os.getenv("SOMIA_EVAL_TIMEOUT", "600")))
         print(eval_result.status, eval_result.overall_score)

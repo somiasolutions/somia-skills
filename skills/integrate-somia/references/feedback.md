@@ -10,7 +10,8 @@ For batch / past-run uploads, also read `references/historical-upload.md`.
 | Situation | Path |
 | --- | --- |
 | Live agent just called `log_trace` | Use `result["trace_id"]`, then feedback APIs |
-| LangGraph `SomiaCallbackHandler` | Handler submits `log_trace` async — obtain `trace_id` from the API / dashboard if you need feedback later; do not dual `log_trace` |
+| LangGraph `SomiaCallbackHandler` or `start_run` | Neither returns a `trace_id` (the handler and `background=True` submit asynchronously). Find the trace later with `client.traces.search(...)` (e.g. by `session_id` via `client.traces.list(session_id)`, `end_user_id`, `metadata`, or `search=` text) and attach feedback then; do not dual `log_trace` |
+| Read existing feedback across an agent | `client.analytics.iter_feedback(...)` / `feedback_stats(...)` — `references/platform-data.md` |
 | Historical CSV / DB backfill | `references/historical-upload.md` |
 
 Feedback is **not** part of `log_trace`. It is always a separate call on

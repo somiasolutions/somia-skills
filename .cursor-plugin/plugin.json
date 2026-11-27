@@ -1,9 +1,9 @@
 {
   "name": "integrate-somia",
-  "version": "0.1.0",
-  "description": "Integrates the Somia Python SDK into agent repositories, including monitoring, evals, and child-pipeline linking.",
+  "version": "0.2.0",
+  "description": "Integrates the Somia Python SDK into agent repositories: monitoring (inline or background), evals and the CI gate, child-pipeline linking, logging health, and reading or acting on Somia data from code.",
   "author": { "name": "Somia" },
   "homepage": "https://somia-platform.com",
   "license": "MIT",
-  "keywords": ["somia", "observability", "tracing", "evals", "langgraph"]
+  "keywords": ["somia", "observability", "tracing", "evals", "langgraph", "ci", "incidents", "audits"]
 }

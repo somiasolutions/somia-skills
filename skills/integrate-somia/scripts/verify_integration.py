@@ -128,6 +128,67 @@ def check_secrets(root: Path, report: Report) -> None:
     )
 
 
+SERVERLESS_RE = re.compile(
+    r"\bdef\s+(lambda_handler|handler)\s*\(\s*event\s*,\s*context\b"
+    r"|\bfunctions_framework\b|\bazure\.functions\b|\bmangum\b"
+)
+WORKER_RE = re.compile(r"@(?:\w+\.)?(?:shared_task|task)\b|\bfrom\s+celery\b|\bfrom\s+rq\b")
+BACKGROUND_RE = re.compile(r"background\s*=\s*True|SOMIA_BACKGROUND_SUBMIT")
+FLUSH_RE = re.compile(r"\bflush\s*\(")
+
+
+def check_delivery(root: Path, report: Report) -> None:
+    """Background runs (start_run(background=True), SomiaCallbackHandler) must be
+    flushed in processes that are frozen or killed instead of exiting."""
+    risky: list[str] = []
+    handler_without_flush: list[str] = []
+    for path in _iter_python_files(root):
+        text = _read(path)
+        rel = str(path.relative_to(root))
+        if "class SomiaCallbackHandler" in text or Path(rel).parts[:2] == ("src", "somia"):
+            continue
+        if "somia" not in text.lower():
+            continue
+        background = bool(BACKGROUND_RE.search(text)) or "SomiaCallbackHandler(" in text
+        frozen = bool(SERVERLESS_RE.search(text) or WORKER_RE.search(text))
+        has_flush = bool(FLUSH_RE.search(text))
+        if background and frozen and not has_flush:
+            risky.append(rel)
+        if "SomiaCallbackHandler(" in text and ".close()" in text and not has_flush:
+            handler_without_flush.append(rel)
+    if risky:
+        report.add(
+            "warn",
+            "delivery_flush",
+            "background Somia runs in serverless / worker code without flush(): "
+            + ", ".join(sorted(risky)[:5])
+            + " — call somia.flush() / handler.flush() before returning",
+        )
+    if handler_without_flush:
+        report.add(
+            "warn",
+            "handler_flush",
+            "SomiaCallbackHandler client closed without handler.flush(): "
+            + ", ".join(sorted(handler_without_flush)[:5])
+            + " — pending runs can be dropped",
+        )
+    if not risky and not handler_without_flush:
+        report.add("ok", "delivery", "no unflushed background Somia delivery detected")
+
+    for name in (".env.example", ".env.production", "app.yaml", "serverless.yml"):
+        candidate = root / name
+        if candidate.exists() and re.search(
+            r"^\s*SOMIA_TEST_RUN\s*[:=]\s*['\"]?(1|true|yes|on)\b",
+            _read(candidate),
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            report.add(
+                "warn",
+                "test_run",
+                f"SOMIA_TEST_RUN is enabled in {name} — keep it off outside setup/debugging",
+            )
+
+
 def check_instrumentation(root: Path, report: Report) -> None:
     files = _iter_python_files(root)
     callback_files: list[str] = []
@@ -281,6 +342,29 @@ def check_live(report: Report) -> None:
                 )
             except Exception as exc:
                 report.add("warn", "live", f"workspaces call failed: {exc}")
+
+            # Logging health (somia >= 0.1.0a6) when the agent is configured.
+            if not hasattr(client, "logging"):
+                report.add(
+                    "warn", "logging_status",
+                    "installed somia has no client.logging (needs >= 0.1.0a6)",
+                )
+            elif os.getenv("SOMIA_AGENT_SLUG") and os.getenv("SOMIA_WORKSPACE_ID"):
+                try:
+                    status = client.logging.status()
+                    latest = status.latest_test
+                    report.add(
+                        "ok", "logging_status",
+                        "latest test execution: "
+                        + (str(latest.trace_id) if latest else "none yet"),
+                    )
+                    for rejection in list(status.rejections)[:5]:
+                        report.add(
+                            "warn", "rejection",
+                            f"{rejection.code}: {rejection.message} Hint: {rejection.hint}",
+                        )
+                except Exception as exc:
+                    report.add("warn", "logging_status", f"logging status failed: {exc}")
     except Exception as exc:
         report.add("error", "live", f"live check failed: {exc}")
 
@@ -304,6 +388,7 @@ def main() -> int:
     check_dependency(report)
     check_secrets(root, report)
     check_instrumentation(root, report)
+    check_delivery(root, report)
     if args.live:
         check_live(report)
 

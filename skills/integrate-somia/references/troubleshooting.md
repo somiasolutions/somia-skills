@@ -27,7 +27,9 @@ when Somia rejects a run. The rejection shows up in two places:
   `Somia rejected run (missing_output): Output is required for SUCCESS runs. Hint: ...`
   (set `SOMIA_DEBUG=true` to add stack traces);
 - the Somia setup wizard (**Monitor → Set up logging**), which lists rejected
-  attempts with the fix.
+  attempts with the fix;
+- from code: `client.logging.status().rejections` (last 24 h by
+  default, `since=` to widen), each with `code`, `message` and `hint`.
 
 Direct `client.log_trace` calls and `somia verify` raise / print the error. Every
 `ApiError` has `status_code`, `code`, `message`, `hint` and `field`; 422s are
@@ -51,7 +53,27 @@ Direct `client.log_trace` calls and `somia verify` raise / print the error. Ever
 | 401 | — | Missing / invalid / revoked API key | Fix `SOMIA_API_KEY` |
 
 Start with `somia verify`: it prints the destination (API host, workspace,
-agent slug, environment, version) and the exact error.
+agent slug, environment, version), the exact error, and what Somia
+stored for the test execution.
+
+Other API errors outside run logging:
+
+| Error | Typical cause | Fix |
+| --- | --- | --- |
+| `ConflictError` (409) | Action not allowed in the resource's state (start a resolved incident, close an audit still judging) or `expected_version` is stale | Read `exc.message`; re-read the resource; for versions, show the user the newer version before saving again |
+| `NotFoundError` (404) on incidents / audits / traces of an agent that exists | The API key's owner cannot see that agent or workspace | Use a key whose owner has access; do not switch to another agent |
+| `PermissionDeniedError` (403) | Owner lacks the role (e.g. Validation edit for incidents, Evaluation edit for versions) | Ask the user to grant the role in Somia |
+
+## Delivery (background runs)
+
+| Symptom | Fix |
+| --- | --- |
+| Runs missing from a Lambda / Cloud Run / Celery deployment, but present locally | The process is frozen before the background thread sends. Call `somia.flush(timeout=5)` (start_run) or `handler.flush(timeout=5)` (LangGraph) before returning, ideally in `finally` |
+| Warning `N Somia run submission(s) did not finish before flush timeout` | Somia was slow / unreachable or the timeout is too short; raise the timeout off the user path, check network egress |
+| LangGraph runs lost when the script ends | The `SomiaClient` was closed (or the process exited abruptly) before the handler's queue drained — call `handler.flush()` before `client.close()` |
+| Every request is slow by Somia's latency | `start_run` is inline by default; pass `background=True` (or `SOMIA_BACKGROUND_SUBMIT=true`) in services |
+| `background=True` → `TypeError: unexpected keyword` | SDK older than `0.1.0a6`; upgrade |
+| Runs inside `client.eval` are not backgrounded | Expected — evals always send inline because they need each trace id |
 
 ## Test runs
 
@@ -59,7 +81,9 @@ agent slug, environment, version) and the exact error.
 | --- | --- |
 | Runs arrive but KPIs, charts, alerts or online eval ignore them | They are tagged `somia:test` — unset `SOMIA_TEST_RUN` in production |
 | Test run not in the Traces list | Expected: filter Traces by the `somia:test` tag |
-| Setup wizard keeps waiting | Check the app logs for a `Somia rejected run` warning, confirm `SOMIA_TEST_RUN=true` reached the process, and that workspace / slug match the wizard's destination |
+| Setup wizard keeps waiting | Check the app logs for a `Somia rejected run` warning, confirm `SOMIA_TEST_RUN=true` reached the process, that workspace / slug match the wizard's destination, and that a backgrounded run was flushed. `client.logging.status()` shows the latest test and rejections |
+| `somia verify` says "Trace: no" | Expected: `verify` never sends a trace. Run the agent with `SOMIA_TEST_RUN=true` to check the real trace |
+| Test executions clutter Traces | `somia verify --discard`, or `client.logging.discard_tests([trace_id, ...])` (only `somia:test` traces are deleted) |
 
 ## Instrumentation bugs
 
@@ -90,7 +114,12 @@ agent slug, environment, version) and the exact error.
 
 | Symptom | Fix |
 | --- | --- |
-| `ValueError: dataset_id is required` | Pass `dataset_id` with `agent_fn` |
+| `ValueError: profile_id is required` | Pass `profile_id` or set `SOMIA_PROFILE_ID` |
+| `ValueError: dataset_id is required when agent_fn is provided` | Pass `dataset_id` or set `SOMIA_DATASET_ID` |
+| A call meant as ad-hoc / local became a server eval | `SOMIA_DATASET_ID` was set and neither `agent_fn` nor `runs` was passed; pass the mode's arguments explicitly |
+| `somia eval` exit `2` | Missing env (`SOMIA_API_KEY`, slug, dataset, profile) or `--agent` cannot be imported — run from the repo root, check `package.module:function` |
+| `somia eval` exit `1` with "the judge scored none of the examples" | The profile's criteria could not score these outputs (reasons printed). Check the profile in Somia; this is not an agent regression |
+| `somia eval` exit `1` "below" | Real quality gate failure; read the listed failed criteria, or `--json` / `client.evaluations.get_run(...)` for every judge reason |
 | `ValueError: Provide agent_fn ... or set_ids` | Pass one complete mode: `agent_fn`, `runs=`, or `set_ids`/`dataset_id` |
 | `ValueError: runs cannot be combined with agent_fn` | Ad-hoc `runs=` cannot be mixed with local `agent_fn` |
 | `ValueError: mapping_input and input_fields apply only to local evals` | Mapping is local-only — drop it on ad-hoc / server eval |
@@ -101,16 +130,19 @@ agent slug, environment, version) and the exact error.
 
 ## Version skew
 
-If installed `somia` differs from this skill's `sdk-doc-version` (`0.1.0a4`):
+If installed `somia` differs from this skill's `sdk-doc-version` (`0.1.0a6`):
 
-1. Prefer `inspect.signature` on the installed package.
-2. Do not invent APIs from memory.
-3. Tell the user about the mismatch.
+1. Check `references/sdk-api.md` → "Feature availability" for what the
+   installed version supports; propose an upgrade for missing features.
+2. Prefer `inspect.signature` on the installed package.
+3. Do not invent APIs from memory.
+4. Tell the user about the mismatch.
 
 ## Verify
 
 ```bash
 somia verify                                  # one test execution to the configured destination
+somia verify --discard                        # same, then delete the test execution
 python scripts/verify_integration.py --offline
-python scripts/verify_integration.py --live   # needs real credentials
+python scripts/verify_integration.py --live   # needs real credentials; also reads logging status
 ```
