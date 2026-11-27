@@ -1,24 +1,32 @@
 ---
 name: integrate-somia
 description: >-
-  Integrates the Somia Python SDK (`somia`) into agent repositories. Use when
-  installing or configuring Somia, logging runs with start_run /
-  SomiaClient.log_trace / SomiaTrace, adding SomiaCallbackHandler to LangGraph,
-  linking child pipeline runs (link_child_pipeline_run, caller_run_id),
-  attaching feedback on traces (client.traces.feedback), uploading historical /
-  past runs or traces (backfill), running client.eval (including mapping_input,
-  input_fields, ad-hoc runs=), calling hosted Somia sessions, verifying
-  production logging (test mode, somia verify), or troubleshooting Somia
-  monitoring and API error codes. Triggers on Somia, SOMIA_API_KEY,
-  SOMIA_AGENT_SLUG, SOMIA_TEST_RUN, SomiaClient, SomiaCallbackHandler,
-  SomiaTrace, start_run, SomiaRun, node_span, llm_span, tool_span,
-  link_child_pipeline_run, caller_pipeline_id, mapping_input, input_fields,
-  feedback, historical upload, backfill, somia verify, integrate-somia. Do not
-  use for generic LangGraph explanations unrelated to Somia.
+  Integrates the Somia Python SDK (`somia`) into agent repositories and uses it
+  from code. Use when installing or configuring Somia, logging runs with
+  start_run / SomiaClient.log_trace / SomiaTrace, adding SomiaCallbackHandler
+  to LangGraph, sending runs in the background (background=True,
+  SOMIA_BACKGROUND_SUBMIT, somia.flush, handler.flush) in services, serverless
+  functions or task workers, linking child pipeline runs
+  (link_child_pipeline_run, caller_run_id), attaching feedback on traces,
+  uploading historical runs (backfill), running client.eval (mapping_input,
+  input_fields, ad-hoc runs=), gating CI / pull requests on evaluation scores
+  (somia eval --fail-under), verifying production logging (test mode, somia
+  verify, client.logging rejections), reading an agent's traces, evaluation
+  results, feedback and quality stats to debug or improve it (client.traces,
+  client.evaluations, client.analytics), managing incidents and trace flags,
+  production audits, or criterion / evaluation-profile versions from code, or
+  troubleshooting Somia monitoring and API error codes. Triggers on Somia,
+  SOMIA_API_KEY, SOMIA_AGENT_SLUG, SOMIA_TEST_RUN, SOMIA_BACKGROUND_SUBMIT,
+  SomiaClient, SomiaCallbackHandler, SomiaTrace, start_run, node_span,
+  llm_span, tool_span, somia.flush, link_child_pipeline_run, mapping_input,
+  somia verify, somia eval, fail-under, client.logging, client.incidents,
+  client.audits, client.analytics, client.evaluations, ConflictError,
+  integrate-somia. Do not use for generic LangGraph explanations unrelated to
+  Somia.
 metadata:
   author: somia
-  version: "0.1.0"
-  sdk-doc-version: "0.1.0a4"
+  version: "0.2.0"
+  sdk-doc-version: "0.1.0a6"
 ---
 
 # Integrate Somia
@@ -52,16 +60,25 @@ could later turn into validation examples and feed to `agent_fn`) and
 Do **not** create validation sets during a normal integrate unless the user
 asks — but **shape** monitoring so that path stays open.
 
+The same loop also runs **from code**: a CI gate (`somia eval --fail-under`)
+blocks changes that make the agent worse, and the read APIs (traces with judge
+reasons, eval results, feedback, quality stats) let you diagnose an agent and
+propose fixes in this repository (`references/platform-data.md`).
+
 ## Non-goals
 
 - Do not create validation sets, criteria, eval profiles, knowledge bases, or
   pipelines unless the user explicitly asks to manage those resources via the API.
+- Do not create or change incidents, trace flags, audits, criterion / profile
+  versions, or discard test traces unless the user explicitly asks for that
+  change. Reading Somia data to answer the user's question is fine.
 - Prefer dataset/profile IDs from the Somia dashboard (or existing env vars).
 - Do not turn this into a general Somia platform API tutorial.
-- Feedback on traces, historical run/trace upload, child-pipeline linking, and
-  eval mapping / ad-hoc `runs=` **are in scope** when the user asks — use
-  `references/feedback.md`, `references/historical-upload.md`,
-  `references/monitoring.md` (composing agents), and `references/evaluations.md`.
+- Feedback on traces, historical run/trace upload, child-pipeline linking, eval
+  mapping / ad-hoc `runs=`, the CI gate, and reading or acting on Somia data
+  **are in scope** when the user asks — use `references/feedback.md`,
+  `references/historical-upload.md`, `references/monitoring.md` (composing
+  agents), `references/evaluations.md`, and `references/platform-data.md`.
 - Declaring `input_fields` on a pipeline version is only in scope when the user
   wants that contract persisted via the API.
 
@@ -97,6 +114,16 @@ asks — but **shape** monitoring so that path stays open.
 11. Keep monitoring fail-open: agent execution must continue if Somia is down or
     misconfigured (when the chosen API supports it).
 12. Make the integration idempotent: re-running this skill must not duplicate wiring.
+13. Choose **delivery from the runtime** before coding: services use
+    `start_run(..., background=True)`; serverless functions and task workers
+    use background **and** `somia.flush()` before returning; the LangGraph
+    handler always needs `handler.flush()` before its client closes or the
+    process freezes. See `references/monitoring.md` → "Delivery".
+14. Check the installed SDK version against `references/sdk-api.md` →
+    "Feature availability" before using a feature; propose an upgrade rather
+    than reimplementing a missing one.
+15. API keys act with their owner's permissions. Treat `404` / `403` on Somia
+    data as an access problem to report, not something to work around.
 
 ## Identifiers (critical)
 
@@ -104,6 +131,7 @@ asks — but **shape** monitoring so that path stays open.
 | --- | --- | --- |
 | `agent_slug` | string, e.g. `"support-bot"` | External agents: `log_trace`, `SomiaCallbackHandler`, local eval |
 | `agent_id` (numeric) | int, e.g. `123` | Internal hosted pipelines: `sessions.*`, server-side eval |
+| `agent_slug` + `workspace_id`, or `pipeline_id` | as above | Data / operations namespaces (`client.logging`, `traces.search`, `evaluations`, `analytics`, `incidents`, `audits`) — prefer slug + workspace |
 
 Local eval takes `agent_id="my-slug"` and the SDK forwards it as `agent_slug` on
 the wire. Do not mix slug and numeric pipeline id conventions.
@@ -123,7 +151,10 @@ python scripts/detect_repository.py
 (from this skill directory, or copy the script into the target repo temporarily).
 
 For Python, inspect when present: `pyproject.toml`, lockfiles, `requirements*.txt`,
-agent entry points, and framework imports (`langgraph`, `langchain`).
+agent entry points, and framework imports (`langgraph`, `langchain`). Also
+identify the **runtime** (web service, serverless, task worker, script) and the
+**CI system** — `detect_repository.py` reports `runtime_hints`,
+`recommended_delivery` and `ci`.
 
 ## Decision table
 
@@ -132,12 +163,17 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
 | Somia not installed / not configured | Setup | `references/setup.md`, `references/privacy-and-security.md` |
 | LangGraph (or LangChain callback-compatible) agent | `SomiaCallbackHandler` | `references/monitoring.md`, `references/sdk-api.md` |
 | Custom / non-LangGraph agent | `start_run` + typed spans | `references/monitoring.md` (run construction contract), `references/sdk-api.md` |
+| Agent runs in a web service, serverless function or task worker | Same path + the runtime's delivery mode (`background=True`, `somia.flush()`, `handler.flush()`) | `references/monitoring.md` → "Delivery" |
 | User wants feedback on a trace (thumbs, rating, ground truth) | `client.traces.feedback` after `log_trace` | `references/feedback.md`, `references/sdk-api.md` |
 | User wants to upload past / historical runs or traces | `log_traces` / `import_traces_from_file` first; per-row `log_trace` only when needed | `references/historical-upload.md`, `references/feedback.md` |
 | User asks to validate / eval / dataset experiment | `client.eval` | `references/evaluations.md`, `references/sdk-api.md` |
 | Dataset field names ≠ `agent_fn` fields | Local eval + `mapping_input` / `input_fields` | `references/evaluations.md` |
 | Already-produced `{input, output}` rows to score | `client.eval(runs=...)` (ad-hoc) | `references/evaluations.md` |
+| User wants evals in CI / to block PRs that make the agent worse | `somia eval --agent module:function --fail-under N` | `references/evaluations.md` → "Evaluate in CI", `assets/github-actions-somia-eval.yml` |
 | This agent calls another Somia agent / hosted pipeline | `link_child_pipeline_run` + `caller_*` | `references/monitoring.md` (composing agents) |
+| "Is logging working?" / runs rejected / setup wizard waiting | `somia verify`, `client.logging.status()` | `references/setup.md`, `references/troubleshooting.md` |
+| "What is going wrong with my agent?" / improve it from production data | Read traces + judge reasons, feedback, quality stats, eval runs; propose code / prompt changes | `references/platform-data.md` → "Analyse an agent" |
+| User asks to open / resolve incidents, flag traces, run an audit, or version / restore a criterion or profile | `client.incidents`, `client.audits`, `client.criteria`, `client.eval_profiles` | `references/platform-data.md` |
 | User asks to call a hosted Somia pipeline | `client.sessions.*` | `references/sdk-api.md` (hosted sessions) |
 | Somia already integrated | Verify or repair — do not duplicate | `references/troubleshooting.md` |
 
@@ -149,16 +185,19 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
 4. Check installed SDK version vs `metadata.sdk-doc-version` in this frontmatter.
 5. Install or update dependencies only when necessary (`pip install somia --pre`;
    add `[langgraph]` only for callback integration).
-6. Apply the smallest coherent code change. Prefer a small module such as
+6. Decide the delivery mode from the runtime (rule 13); ask if the runtime is
+   unclear.
+7. Apply the smallest coherent code change. Prefer a small module such as
    `integrations/somia/`. If eval-eligible I/O or trace depth is non-obvious,
    ask or confirm before coding.
-7. Add env placeholders to `.env.example` — never real secrets.
-8. Add or update tests when the project already has them.
-9. Run formatter / type checker / tests when available.
-10. Run `scripts/verify_integration.py --offline` when practical; with real
-    credentials, also `somia verify` and one `SOMIA_TEST_RUN=true` execution.
-11. Review the diff for duplicated instrumentation, over-broad logged state, and
-    exposed data.
+8. Add env placeholders to `.env.example` — never real secrets.
+9. Add or update tests when the project already has them.
+10. Run formatter / type checker / tests when available.
+11. Run `scripts/verify_integration.py --offline` when practical; with real
+    credentials, also `somia verify`, one `SOMIA_TEST_RUN=true` execution and
+    `client.logging.status()` (or `--live`) to confirm it arrived.
+12. Review the diff for duplicated instrumentation, over-broad logged state,
+    missing flushes, and exposed data.
 
 ## Verification checklist
 
@@ -175,6 +214,14 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
   span; nested `start_run` was not used as a second root.
 - Runs always send `input`, and `output` unless the run is `FAILED` (Somia
   rejects them otherwise).
+- Delivery matches the runtime: no inline submits blocking a user-facing
+  service; every serverless handler / task that sends in the background
+  flushes (in `finally`); the LangGraph handler is flushed before its client
+  closes.
+- CI gate (when added): `SOMIA_API_KEY` comes from CI secrets, `--agent` is
+  importable from the repo root, and `--fail-under` is the user's threshold.
+- No writes to Somia data (incidents, audits, versions, discards) the user did
+  not ask for.
 - When real credentials are available: `somia verify` succeeds, then the agent
   runs once with `SOMIA_TEST_RUN=true` and the user confirms the test execution
   in Somia → Monitor → Set up logging (`references/setup.md` → "Verify the
@@ -183,13 +230,20 @@ agent entry points, and framework imports (`langgraph`, `langchain`).
 ## Final report
 
 Report: integration method selected, **eval-eligible input/output mapping and
-trace depth**, composition / eval-mapping / ad-hoc / feedback / historical-upload
-choices when applicable, files modified, dependency/version, required env vars,
-verification commands run, checks skipped, and any privacy or duplication risks.
+trace depth**, **delivery mode and where the flush lives**, composition /
+eval-mapping / ad-hoc / feedback / historical-upload / CI-gate choices when
+applicable, files modified, dependency/version (and any feature that needs a
+newer SDK), required env vars and CI secrets, verification commands run,
+checks skipped, any Somia data read or changed, and any privacy or duplication
+risks.
 
 ## Assets and scripts
 
-- Copy-paste templates: `assets/` (including `python-historical-upload-example.py`
-  and `python-pipeline-link-example.py`)
-- Detection: `scripts/detect_repository.py`
+- Copy-paste templates: `assets/` — `python-log-run-example.py` (inline,
+  background and serverless), `python-langgraph-example.py`,
+  `python-eval-example.py`, `github-actions-somia-eval.yml`,
+  `python-analyze-agent-example.py`, `python-historical-upload-example.py`,
+  `python-pipeline-link-example.py`
+- Detection: `scripts/detect_repository.py` (frameworks, runtime, delivery, CI)
 - Verification: `scripts/verify_integration.py --offline` (default) or `--live`
+  (also reads logging status and recent rejections)

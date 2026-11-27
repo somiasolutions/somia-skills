@@ -12,6 +12,58 @@ Always read `references/sdk-api.md` for exact signatures.
 
 ---
 
+## Delivery: inline or background (decide before coding)
+
+How the finished run reaches Somia depends on **where the agent runs**. Choose
+from the runtime, not from habit — getting this wrong either adds Somia's
+latency to every user request or silently loses runs.
+
+| Runtime | `start_run` path | LangGraph handler path |
+| --- | --- | --- |
+| Long-lived web service / API / bot answering users (FastAPI, Flask, Django, gRPC, Slack bot) | `background=True` (or `SOMIA_BACKGROUND_SUBMIT=true`); nothing else needed — pending runs flush at normal exit | Already background; call `handler.flush(timeout=5)` on graceful shutdown if you own the handler's lifetime |
+| Serverless / frozen processes (AWS Lambda, Cloud Run, Cloud Functions, Azure Functions) | `background=True` **and** `somia.flush(timeout=5)` before the handler returns | `handler.flush(timeout=5)` before returning |
+| Task workers (Celery, RQ, Dramatiq, Arq) | `background=True` **and** `somia.flush(timeout=5)` at the end of each task | `handler.flush(timeout=5)` at the end of each task |
+| CLI / batch script / notebook | Default (inline) is simplest; if `background=True`, call `somia.flush()` before exit | `handler.flush()` before closing the client / exiting |
+| Local `client.eval()` / `somia eval` | Nothing to do — runs inside an eval are always sent inline | Same |
+
+Rules:
+
+1. `somia.flush()` covers `start_run`; `handler.flush()` covers the handler.
+   They are independent — call the one(s) you use.
+2. Put the flush in a `finally` (or the framework's shutdown / task-end hook)
+   so failed requests are delivered too. Never call it per span.
+3. Keep timeouts small (2–5 s) on user-facing paths; `flush` returns `False`
+   and logs a warning on timeout instead of raising.
+4. Do not hand-roll threads, queues or `asyncio.create_task` around
+   `submit_success` / `log_trace` — use `background=True`.
+5. Direct `client.log_trace(...)` is always synchronous and **raises**; in a
+   service, prefer `start_run(..., background=True)` over wrapping `log_trace`
+   yourself.
+6. Report the chosen delivery mode (and where the flush lives) in the final
+   summary. If the runtime is unclear (could be Lambda or a container), ask.
+
+```python
+# Serverless example (start_run path)
+import somia
+from somia import start_run
+
+def handler(event, context):
+    run = start_run({"question": event["question"]}, background=True)
+    try:
+        answer = my_agent(event["question"])
+        run.submit_success(output={"answer": answer})
+        return {"answer": answer}
+    except Exception as exc:
+        run.submit_failure(exc)
+        raise
+    finally:
+        somia.flush(timeout=5)
+```
+
+Template: `assets/python-log-run-example.py` (`handler_with_somia`).
+
+---
+
 ## Eval-eligible I/O and debug-useful traces
 
 Monitoring feeds the Somia loop: **debug from traces**, then **promote run
@@ -134,6 +186,10 @@ pip install "somia[langgraph]" --pre
 4. Keep fail-open: missing env / import errors → log warning, run without Somia.
 5. Do **not** also call `client.log_trace` for that same invocation (the handler
    already submits on root chain end/error via a background thread).
+   Because submission is in the background, call `handler.flush(timeout=...)`
+   **before** closing the `SomiaClient` the handler uses and before a
+   serverless handler / task / script returns (see "Delivery" above). Closing
+   the client right after `invoke` without a flush can drop the run.
 6. Handler state is mutable. For concurrent overlapping runs, create a handler
    per invoke (or otherwise isolate state). Reusing one handler for strictly
    sequential invokes is fine.
@@ -172,6 +228,11 @@ and debug-useful traces" above. Do not log the full state by default.
 
 Keep mappers pure and fail-safe — the handler falls back to the raw payload if
 a mapper raises.
+
+For redaction across **all** payloads (root I/O and every span), pass
+`scrub=callable` to the handler instead of trying to curate each node. On the
+`start_run` path, redact in `input_mapper` / `output_mapper` and in what you
+pass to `span.finish(outputs=...)`.
 
 ### Session continuity (multiturn)
 
@@ -339,13 +400,15 @@ Instrument the **highest-level** boundary that represents one complete
 user-visible run. Do not also log every internal helper as a separate root run.
 
 `start_run` measures `latency_ms`. Pass `session_id` for multiturn grouping.
-Keep Somia submission fail-open unless the user wants hard failures.
+Keep Somia submission fail-open unless the user wants hard failures. Choose
+inline vs `background=True` from the runtime — see "Delivery" at the top.
 
 ### Attach feedback after `log_trace`
 
 Feedback is a **separate** API — not a `log_trace` field. After a successful
 `log_trace`, use `result["trace_id"]` with `client.traces.feedback.create` (and
-`update` for scores). See `references/feedback.md`.
+`update` for scores). See `references/feedback.md`. `start_run` returns no
+`trace_id`: use `log_trace` on paths that must attach feedback immediately.
 
 For uploading **past** runs/traces (CSV/DB backfill), see
 `references/historical-upload.md` instead of live callback wiring.
@@ -468,8 +531,12 @@ Set `SOMIA_TEST_RUN=true` while setting up or debugging. The SDK tags every run
 code change needed). Test runs are excluded from online evaluation, Monitor
 KPIs, charts and alerts, and from the default Traces list (filter by the tag to
 see them). Use it to send one real execution and confirm it in **Somia →
-Monitor → Set up logging**; never enable it in production. `somia verify` sends
-a sample test execution without running the agent.
+Monitor → Set up logging** — or from code with `client.logging.status()`, which
+shows the latest test execution's artifacts and any rejections
+(`references/platform-data.md` → "Logging health"). Never enable it in
+production. `somia verify` sends a sample test execution without running the
+agent; clean test executions up with `somia verify --discard` or
+`client.logging.discard_tests([...])`.
 
 ---
 
@@ -502,4 +569,7 @@ If `SomiaCallbackHandler` or `log_trace` is already present on the target path:
 3. If the agent already calls another Somia agent/pipeline and links are missing,
    add `link_child_pipeline_run` (parent must be `start_run` — do not add a
    second handler).
-4. Run `scripts/verify_integration.py --offline`.
+4. Check delivery for the runtime: serverless / worker code that uses
+   `background=True` or the handler must flush (see "Delivery"); a service
+   that blocks on inline submits can switch to `background=True`.
+5. Run `scripts/verify_integration.py --offline`.
