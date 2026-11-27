@@ -1,0 +1,61 @@
+# Somia evaluation gate for pull requests (somia >= 0.1.0a6).
+#
+# Copy to .github/workflows/somia-eval.yml and adjust:
+#   - python-version / install step to match the project's tooling (uv, poetry, ...)
+#   - --agent: the sync agent function as package.module:function, importable
+#     from the repository root (point it at a small adapter if the agent is async
+#     or needs setup)
+#   - --fail-under: the quality bar the USER chose for the Validate overall score
+#
+# Repository settings:
+#   secrets.SOMIA_API_KEY        Somia API key (never commit it)
+#   vars.SOMIA_AGENT_SLUG        external agent slug
+#   vars.SOMIA_DATASET_ID        validation set UUID
+#   vars.SOMIA_PROFILE_ID        evaluation profile UUID
+# Plus whatever secrets the agent itself needs to run (LLM provider keys, ...).
+#
+# Exit codes: 0 passed; 1 below threshold, run failed/refused, or the judge
+# scored no example; 2 missing configuration or --agent could not be imported.
+
+name: Somia eval
+
+on:
+  pull_request:
+
+jobs:
+  somia-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          pip install "somia==0.1.0a6"
+
+      - name: Evaluate with Somia
+        run: >
+          somia eval
+          --agent my_project.agent:run
+          --fail-under 7
+          --agent-version "${{ github.event.pull_request.head.sha || github.sha }}"
+          --json somia-eval.json
+        env:
+          SOMIA_API_KEY: ${{ secrets.SOMIA_API_KEY }}
+          SOMIA_AGENT_SLUG: ${{ vars.SOMIA_AGENT_SLUG }}
+          SOMIA_DATASET_ID: ${{ vars.SOMIA_DATASET_ID }}
+          SOMIA_PROFILE_ID: ${{ vars.SOMIA_PROFILE_ID }}
+          # SOMIA_BASE_URL: https://platform.somiasolutions.com/api
+
+      - name: Upload Somia report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: somia-eval
+          path: somia-eval.json
+          if-no-files-found: ignore

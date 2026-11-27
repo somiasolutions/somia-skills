@@ -15,16 +15,24 @@ Determine whether the repository should use:
 
 1. LangGraph / LangChain callbacks via `SomiaCallbackHandler`, or
 2. Manual instrumentation via `start_run` + typed spans (preferred over raw
-   `SomiaTrace` + `log_run`), or
+   `SomiaTrace` + `log_trace`), or
 3. Evaluation-only via `client.eval` (if the user only asked for evals), or
 4. Hosted sessions via `client.sessions` (if calling a Somia pipeline), or
 5. Child-pipeline linking via `link_child_pipeline_run` (if this agent calls
    another Somia agent or hosted pipeline).
 
+Decide delivery from the runtime: web services use `start_run(...,
+background=True)`; serverless functions and task workers also call
+`somia.flush()` before returning; the LangGraph handler needs `handler.flush()`
+before its client closes. If the user asks for evals in CI, add a
+`somia eval --fail-under` gate (ask for the threshold).
+
 Use the `integrate-somia` skill. Read `references/sdk-api.md` before writing
-SDK code. Do not invent imports or parameters. Do not dual-instrument the same
+SDK code and check its "Feature availability" table against the installed
+version. Do not invent imports or parameters. Do not dual-instrument the same
 execution path. Do not hardcode secrets. Do not create validation sets, criteria,
-or eval profiles unless explicitly requested. Nested `start_run` is not a child
+or eval profiles, and do not change incidents, audits or versions, unless
+explicitly requested. Nested `start_run` is not a child
 agent — use `link_child_pipeline_run` for composition.
 
 Prefer merging callbacks into existing config. Keep monitoring fail-open.
@@ -39,6 +47,7 @@ Verify with `scripts/verify_integration.py --offline` when practical, then repor
 
 - Integration method selected
 - Eval-eligible input/output mapping and trace depth
+- Delivery mode (inline / background) and where the flush lives
 - Composition / eval-mapping / ad-hoc choices when applicable
 - Files modified
 - Dependency / version

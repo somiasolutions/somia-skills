@@ -1,13 +1,13 @@
 """Parent agent linking a child Somia pipeline run.
 
-Use when this agent calls another Somia agent (external log_run / start_run)
+Use when this agent calls another Somia agent (external log_trace / start_run)
 or a hosted pipeline (sessions.run). Nested start_run in the same process is
 NOT composition — it shares the outer run.
 
 Contract:
 - One root run per agent.
 - Call link_child_pipeline_run inside the span that made the child call.
-- Hosted: child.session_id is the run id. External: log_run result["run_id"].
+- Hosted: child.session_id is the run id. External: log_trace result["run_id"].
 - Prefer the helper; do not hand-build span links.
 """
 
@@ -46,9 +46,9 @@ def run_orchestrator(
         raise
 
 
-def link_external_child(child_log_run_result: dict) -> None:
-    """Call inside an active parent span after an external child's log_run."""
-    run_id = child_log_run_result.get("run_id")
+def link_external_child(child_log_trace_result: dict) -> None:
+    """Call inside an active parent span after an external child's log_trace."""
+    run_id = child_log_trace_result.get("run_id")
     if run_id:
         link_child_pipeline_run(run_id)
 

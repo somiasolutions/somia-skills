@@ -3,6 +3,8 @@
 Requires: pip install "somia[langgraph]" --pre
 
 Always merge callbacks into existing config — never replace the whole config.
+The handler sends runs in the background: call handler.flush() before closing
+its client and before a serverless handler / task / script returns.
 """
 
 from __future__ import annotations
@@ -72,6 +74,7 @@ def somia_langgraph_callbacks(
         ),
         api_key=api_key,
     )
+    handler = None
     try:
         handler = SomiaCallbackHandler(
             client=client,
@@ -88,14 +91,25 @@ def somia_langgraph_callbacks(
             # If keys / trace depth are non-obvious, ask (or propose + confirm) first.
             # root_input_mapper=lambda payload: payload.get("query", payload) if isinstance(payload, dict) else payload,
             # root_output_mapper=lambda payload: payload.get("final_answer", payload) if isinstance(payload, dict) else payload,
+            # Redact PII from every payload (root I/O and spans) before sending:
+            # scrub=redact_pii,
         )
-        yield [handler]
     except Exception:
         logger.exception(
             "Failed to init SomiaCallbackHandler; continuing without monitoring"
         )
-        yield []
+        handler = None
+    try:
+        yield [handler] if handler is not None else []
     finally:
+        # The handler submits in a background thread: drain it BEFORE closing the
+        # client, or the run can be dropped. Also required before a serverless
+        # handler / Celery task returns.
+        if handler is not None:
+            try:
+                handler.flush(timeout=5)
+            except Exception:
+                logger.warning("Somia flush failed; continuing", exc_info=True)
         client.close()
 
 

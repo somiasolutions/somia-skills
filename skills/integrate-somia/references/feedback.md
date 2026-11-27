@@ -9,11 +9,12 @@ For batch / past-run uploads, also read `references/historical-upload.md`.
 
 | Situation | Path |
 | --- | --- |
-| Live agent just called `log_run` | Use `result["trace_id"]`, then feedback APIs |
-| LangGraph `SomiaCallbackHandler` | Handler submits `log_run` async — obtain `trace_id` from the API / dashboard if you need feedback later; do not dual `log_run` |
+| Live agent just called `log_trace` | Use `result["trace_id"]`, then feedback APIs |
+| LangGraph `SomiaCallbackHandler` or `start_run` | Neither returns a `trace_id` (the handler and `background=True` submit asynchronously). Find the trace later with `client.traces.search(...)` (e.g. by `session_id` via `client.traces.list(session_id)`, `end_user_id`, `metadata`, or `search=` text) and attach feedback then; do not dual `log_trace` |
+| Read existing feedback across an agent | `client.analytics.iter_feedback(...)` / `feedback_stats(...)` — `references/platform-data.md` |
 | Historical CSV / DB backfill | `references/historical-upload.md` |
 
-Feedback is **not** part of `log_run`. It is always a separate call on
+Feedback is **not** part of `log_trace`. It is always a separate call on
 `client.traces.feedback`.
 
 ## API surface
@@ -72,7 +73,7 @@ External `create` does **not** accept `score` / `score_type`. Always:
 2. `update(..., score_type=..., score=...)` when you have a numeric signal
 
 ```python
-result = client.log_run(
+result = client.log_trace(
     agent_slug=agent_slug,
     input=user_input,
     output=agent_output,
@@ -97,16 +98,16 @@ For a 1–5 rating, use `score_type="score_1_5"` and `score` in `1..5`.
 
 ## Hard rules
 
-1. You need a **trace_id** from a successful `log_run` (or an existing trace).
+1. You need a **trace_id** from a successful `log_trace` (or an existing trace).
 2. Never pass score fields to `create` — they are ignored / invalid on that path.
 3. `score` must be an **int** (not `bool`, not float).
-4. On idempotent re-uploads, skip creating feedback again when `log_run` does not
+4. On idempotent re-uploads, skip creating feedback again when `log_trace` does not
    return a fresh `trace_id` (see `references/historical-upload.md`).
 5. Do not invent imports or methods; only use `client.traces.feedback.*`.
 
 ## Anti-patterns
 
-- Putting feedback text only in `log_run(metadata=...)` and skipping the feedback API
+- Putting feedback text only in `log_trace(metadata=...)` and skipping the feedback API
 - Calling `create` twice on every retry (duplicates)
 - Using run `status` / trace span status vocabulary for feedback status
 - Mixing `boolean` scores with values other than `0` / `1`

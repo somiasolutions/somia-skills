@@ -20,9 +20,25 @@ LANGGRAPH_RE = re.compile(r"\b(langgraph|StateGraph|CompiledStateGraph)\b")
 LANGCHAIN_RE = re.compile(r"\b(langchain|langchain_core)\b")
 SOMIA_RE = re.compile(
     r"\b(somia|SomiaClient|SomiaCallbackHandler|SomiaTrace|SomiaRun|"
-    r"start_run|node_span|llm_span|tool_span|log_run)\b"
+    r"start_run|node_span|llm_span|tool_span|log_trace|log_traces|"
+    r"import_traces_from_file|log_run)\b"
 )
 INVOKE_RE = re.compile(r"\b(ainvoke|astream|\.invoke\(|\.stream\()\b")
+# Runtime hints: decide inline vs background delivery (references/monitoring.md → "Delivery").
+SERVERLESS_RE = re.compile(
+    r"\bdef\s+(lambda_handler|handler)\s*\(\s*event\s*,\s*context\b"
+    r"|\bfunctions_framework\b|\bazure\.functions\b|\bmangum\b|\bchalice\b"
+)
+WORKER_RE = re.compile(
+    r"@(?:\w+\.)?(?:shared_task|task)\b|\bfrom\s+celery\b|\bimport\s+celery\b"
+    r"|\bfrom\s+rq\b|\bdramatiq\b|\barq\b"
+)
+SERVICE_RE = re.compile(
+    r"\b(FastAPI|Flask|Starlette|Quart|Sanic|aiohttp\.web|slack_bolt|discord)\b"
+    r"|\bdjango\b"
+)
+BACKGROUND_RE = re.compile(r"background\s*=\s*True|SOMIA_BACKGROUND_SUBMIT")
+FLUSH_RE = re.compile(r"\b(somia\.flush|flush)\s*\(")
 CALLBACK_RE = re.compile(r"\b(callbacks|SomiaCallbackHandler|CallbackHandler)\b")
 
 
@@ -96,8 +112,11 @@ def detect(root: Path) -> dict[str, Any]:
     entrypoints: list[str] = []
     has_callbacks = False
     has_somia_code = False
-    has_log_run = False
+    has_trace_logging = False
     has_callback_handler = False
+    runtime_hints: set[str] = set()
+    uses_background = False
+    has_flush = False
 
     for path in py_files:
         text = _read_text(path)
@@ -111,12 +130,28 @@ def detect(root: Path) -> dict[str, Any]:
         if SOMIA_RE.search(text):
             has_somia_code = True
             entrypoints.append(rel)
-        if "log_run" in text or "start_run" in text:
-            has_log_run = True
+        if (
+            "log_trace" in text
+            or "log_traces" in text
+            or "import_traces_from_file" in text
+            or "log_run" in text
+            or "start_run" in text
+        ):
+            has_trace_logging = True
         if "SomiaCallbackHandler" in text:
             has_callback_handler = True
         if CALLBACK_RE.search(text):
             has_callbacks = True
+        if SERVERLESS_RE.search(text):
+            runtime_hints.add("serverless")
+        if WORKER_RE.search(text):
+            runtime_hints.add("task_worker")
+        if SERVICE_RE.search(text):
+            runtime_hints.add("web_service")
+        if BACKGROUND_RE.search(text):
+            uses_background = True
+        if FLUSH_RE.search(text) and "somia" in text.lower():
+            has_flush = True
         for match in INVOKE_RE.finditer(text):
             token = match.group(1).strip("().")
             invocation_modes.add(token if token != "invoke" else "invoke")
@@ -130,6 +165,32 @@ def detect(root: Path) -> dict[str, Any]:
 
     language = "python" if py_files or (root / "pyproject.toml").exists() else "unknown"
 
+    if (root / "serverless.yml").exists() or (root / "template.yaml").exists() or (
+        root / "samconfig.toml"
+    ).exists():
+        runtime_hints.add("serverless")
+
+    ci: list[str] = []
+    if (root / ".github" / "workflows").is_dir():
+        ci.append("github_actions")
+    if (root / ".gitlab-ci.yml").exists():
+        ci.append("gitlab_ci")
+    if (root / ".circleci").is_dir():
+        ci.append("circleci")
+    if (root / "azure-pipelines.yml").exists():
+        ci.append("azure_pipelines")
+    if (root / "bitbucket-pipelines.yml").exists():
+        ci.append("bitbucket_pipelines")
+
+    if runtime_hints & {"serverless", "task_worker"}:
+        delivery = "background + flush (somia.flush() / handler.flush() before returning)"
+    elif "web_service" in runtime_hints:
+        delivery = "background (start_run(background=True))"
+    elif runtime_hints:
+        delivery = "unknown"
+    else:
+        delivery = "inline (default) unless the agent runs in a service or serverless"
+
     return {
         "root": str(root.resolve()),
         "language": language,
@@ -138,11 +199,17 @@ def detect(root: Path) -> dict[str, Any]:
         "somia_declared": _somia_declared(root),
         "somia_installed_version": _installed_somia_version(),
         "somia_code_present": has_somia_code,
-        "has_log_run": has_log_run,
+        "has_log_run": has_trace_logging,
+        "has_trace_logging": has_trace_logging,
         "has_callback_handler": has_callback_handler,
         "existing_callbacks": has_callbacks,
         "agent_entrypoints": sorted(set(entrypoints))[:50],
         "invocation_modes": sorted(invocation_modes),
+        "runtime_hints": sorted(runtime_hints),
+        "recommended_delivery": delivery,
+        "uses_background_submit": uses_background,
+        "has_flush": has_flush,
+        "ci": ci,
         "recommended_path": (
             "langgraph_callback"
             if "langgraph" in frameworks

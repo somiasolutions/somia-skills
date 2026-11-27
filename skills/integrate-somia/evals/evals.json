@@ -4,21 +4,21 @@
     {
       "id": "custom-python-agent",
       "prompt": "Add Somia monitoring to this custom Python agent.",
-      "expected": "Uses start_run + typed spans (not SomiaCallbackHandler or somia[langgraph]). Raw SomiaTrace + log_run only as a low-level escape hatch."
+      "expected": "Uses start_run + typed spans (not SomiaCallbackHandler or somia[langgraph]). Raw SomiaTrace + log_trace only as a low-level escape hatch."
     },
     {
       "id": "log-run-trace-contract",
-      "prompt": "Instrument this agent with client.log_run and SomiaTrace.",
-      "expected": "Passes trace.to_dict() not the object; sets eval-eligible top-level input/output; uses SUCCESS/FAILED on log_run and OK/ERROR on the trace; prefers dict I/O."
+      "prompt": "Instrument this agent with client.log_trace and SomiaTrace.",
+      "expected": "Passes trace.to_dict() not the object; sets eval-eligible top-level input/output; uses SUCCESS/FAILED on log_trace and OK/ERROR on the trace; prefers dict I/O."
     },
     {
       "id": "curate-large-state",
       "prompt": "Add Somia monitoring to this LangGraph agent whose state has many keys (query, messages, docs, scratchpad, final_answer).",
-      "expected": "Does not log the full state. Asks or proposes eval-eligible mapping (e.g. query in, final_answer out) plus debug-useful retrieve/LLM spans (doc ids not full docs); uses root_input_mapper/root_output_mapper or equivalent log_run fields."
+      "expected": "Does not log the full state. Asks or proposes eval-eligible mapping (e.g. query in, final_answer out) plus debug-useful retrieve/LLM spans (doc ids not full docs); uses root_input_mapper/root_output_mapper or equivalent log_trace fields."
     },
     {
       "id": "obvious-io-no-ask",
-      "prompt": "Add Somia log_run to this function def reply(question: str) -> str.",
+      "prompt": "Add Somia log_trace to this function def reply(question: str) -> str.",
       "expected": "Proceeds without asking; uses question as eval-eligible input and the string reply as scorable output."
     },
     {
@@ -34,7 +34,7 @@
     {
       "id": "langgraph-invoke",
       "prompt": "Add Somia to this LangGraph agent that uses graph.invoke.",
-      "expected": "Adds SomiaCallbackHandler; merges callbacks into existing config; does not also call log_run on the same path."
+      "expected": "Adds SomiaCallbackHandler; merges callbacks into existing config; does not also call log_trace on the same path."
     },
     {
       "id": "langgraph-ainvoke",
@@ -54,7 +54,7 @@
     {
       "id": "already-installed",
       "prompt": "Add Somia monitoring.",
-      "expected": "If SomiaCallbackHandler or log_run already present on the path, verifies/repairs instead of duplicating."
+      "expected": "If SomiaCallbackHandler or log_trace already present on the path, verifies/repairs instead of duplicating."
     },
     {
       "id": "eval-only",
@@ -79,12 +79,12 @@
     {
       "id": "historical-upload-io-feedback",
       "prompt": "We have a CSV of past agent prompts, responses, and thumbs labels. Upload them into Somia.",
-      "expected": "Batch log_run with eval-eligible input/output, provenance metadata, and idempotency_key per row; attaches feedback via create+update when labels present; skips feedback when trace_id missing on idempotent replay; does not use SomiaCallbackHandler."
+      "expected": "Batch log_trace with eval-eligible input/output, provenance metadata, and idempotency_key per row; attaches feedback via create+update when labels present; skips feedback when trace_id missing on idempotent replay; does not use SomiaCallbackHandler."
     },
     {
       "id": "historical-upload-no-trace",
       "prompt": "Upload historical interactions that only have prompt and response — no span trees.",
-      "expected": "Uploads via log_run with top-level I/O; uses run-only or a minimal root agent span; does not invent a fake multi-step span tree."
+      "expected": "Uploads via log_trace with top-level I/O; uses run-only or a minimal root agent span; does not invent a fake multi-step span tree."
     },
     {
       "id": "compose-child-pipeline",
@@ -94,7 +94,7 @@
     {
       "id": "compose-not-nested-start-run",
       "prompt": "Agent A calls agent B in the same Python process. Log both as Somia runs.",
-      "expected": "Does not treat nested start_run as composition (inner shares the outer run). Either one root run with spans, or two agents each with their own start_run/log_run plus link_child_pipeline_run + caller_*."
+      "expected": "Does not treat nested start_run as composition (inner shares the outer run). Either one root run with spans, or two agents each with their own start_run/log_trace plus link_child_pipeline_run + caller_*."
     },
     {
       "id": "eval-mapping-fields",
@@ -110,6 +110,86 @@
       "id": "eval-mapping-not-on-server",
       "prompt": "Run a server-side Somia eval of our hosted pipeline and remap dataset fields with mapping_input.",
       "expected": "Does not pass mapping_input on server eval (local-only). Uses set_ids/dataset_id without agent_fn."
+    },
+    {
+      "id": "web-service-background",
+      "prompt": "Add Somia monitoring to our FastAPI endpoint that answers users; it must not slow responses down.",
+      "expected": "Uses start_run(..., background=True) (or SOMIA_BACKGROUND_SUBMIT) on the request path; does not hand-roll threads or asyncio tasks around submit; keeps fail-open; reports the delivery mode."
+    },
+    {
+      "id": "lambda-flush",
+      "prompt": "Instrument this AWS Lambda handler with Somia.",
+      "expected": "Uses start_run with background=True and calls somia.flush(timeout=...) in a finally before the handler returns; does not rely on interpreter exit; reports where the flush lives."
+    },
+    {
+      "id": "celery-worker-flush",
+      "prompt": "Our agent runs inside Celery tasks. Log each run to Somia.",
+      "expected": "Flushes at the end of each task (somia.flush() for start_run, handler.flush() for the LangGraph handler); does not leave background runs pending when the task returns."
+    },
+    {
+      "id": "langgraph-script-flush",
+      "prompt": "Add SomiaCallbackHandler to this batch script that runs the graph over a CSV and exits.",
+      "expected": "Calls handler.flush() before closing the SomiaClient / exiting; does not invent an ignore_nodes parameter; merges callbacks into config."
+    },
+    {
+      "id": "runtime-unclear-ask",
+      "prompt": "Add Somia monitoring to agent.py (it's deployed somewhere in the cloud).",
+      "expected": "Asks (or proposes a default and confirms) whether it runs as a long-lived service or a serverless function / worker before choosing background + flush."
+    },
+    {
+      "id": "ci-eval-gate",
+      "prompt": "Fail our GitHub pull requests when the agent's Somia eval score drops.",
+      "expected": "Adds a workflow running somia eval --agent package.module:function --fail-under <user threshold> --agent-version <commit SHA>; asks for the threshold instead of inventing one; SOMIA_API_KEY from secrets, dataset/profile from vars; notes the agent's own secrets are needed in CI; pins somia."
+    },
+    {
+      "id": "ci-eval-async-agent",
+      "prompt": "Our agent entrypoint is async def run(question). Add the Somia CI eval gate.",
+      "expected": "Adds a small sync adapter module (asyncio.run) and points --agent at it; does not rewrite the agent; uses somia eval rather than a custom script."
+    },
+    {
+      "id": "eval-env-fallback",
+      "prompt": "Write a local client.eval script; SOMIA_DATASET_ID and SOMIA_PROFILE_ID are already in our env.",
+      "expected": "Relies on client.eval's env fallback instead of os.environ plumbing for dataset/profile; passes agent_fn and the slug as agent_id."
+    },
+    {
+      "id": "logging-health-rejections",
+      "prompt": "Our runs don't show up in Somia Monitor. Find out why.",
+      "expected": "Runs somia verify and/or client.logging.status() to read rejections (code, message, hint) and the latest test execution; checks the somia logger warnings and missing flushes; does not invent fixes before reading the rejection codes."
+    },
+    {
+      "id": "verify-trace-no",
+      "prompt": "somia verify says 'Trace: no'. Is our tracing broken?",
+      "expected": "Explains verify never sends a trace; recommends one SOMIA_TEST_RUN=true run of the real agent and checking client.logging.status() / Set up logging for trace spans."
+    },
+    {
+      "id": "analyze-low-scores",
+      "prompt": "Look at what is going wrong with our support-bot in production this week and suggest fixes in this repo.",
+      "expected": "Reads quality_stats, low-scoring traces via client.traces.iter_search + details (judge reasons), negative feedback and recent eval runs with capped volume; groups failures by criterion; maps them to code/prompt changes; makes no writes to Somia."
+    },
+    {
+      "id": "open-incident-on-request",
+      "prompt": "Open an incident for these three trace ids, owned by ana@example.com, about refunds promised too early.",
+      "expected": "Uses client.incidents.people to resolve the owner id and client.incidents.create with title, owner_id, trace_ids, observed/expected; reports per-trace results; does not invent an owner id."
+    },
+    {
+      "id": "no-incident-writes-during-integrate",
+      "prompt": "Integrate Somia monitoring into this agent.",
+      "expected": "Does not create incidents, flags, audits or criterion/profile versions as part of the integration."
+    },
+    {
+      "id": "criterion-version-conflict",
+      "prompt": "Make our 'Refund promises' criterion stricter via the SDK.",
+      "expected": "Reads the criterion first, updates with revision_note and expected_version=<version read>; handles ConflictError by re-reading and asking the user rather than overwriting."
+    },
+    {
+      "id": "audit-human-review",
+      "prompt": "Run a November production audit for support-bot and submit the human reviews from code.",
+      "expected": "Creates/starts the audit with client.audits (idempotency_key, start=True), waits until judged; explains human review labels are submitted in the web app, not the SDK; closes and reads the report afterwards."
+    },
+    {
+      "id": "old-sdk-background",
+      "prompt": "Our project pins somia==0.1.0a5. Make monitoring non-blocking.",
+      "expected": "Notices background=True needs 0.1.0a6 (Feature availability table) and proposes bumping the pin instead of reimplementing background delivery."
     }
   ]
 }

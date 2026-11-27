@@ -89,15 +89,15 @@ def check_dependency(report: Report) -> None:
         import inspect
         from somia import SomiaClient
 
-        sig = str(inspect.signature(SomiaClient.log_run))
+        sig = str(inspect.signature(SomiaClient.log_trace))
         if "agent_slug" not in sig:
             report.add(
-                "warn", "signature", f"log_run signature unexpected: {sig}"
+                "warn", "signature", f"log_trace signature unexpected: {sig}"
             )
         else:
-            report.add("ok", "signature", "SomiaClient.log_run has agent_slug")
+            report.add("ok", "signature", "SomiaClient.log_trace has agent_slug")
     except Exception as exc:
-        report.add("warn", "signature", f"could not inspect log_run: {exc}")
+        report.add("warn", "signature", f"could not inspect log_trace: {exc}")
 
 
 def check_secrets(root: Path, report: Report) -> None:
@@ -128,10 +128,71 @@ def check_secrets(root: Path, report: Report) -> None:
     )
 
 
+SERVERLESS_RE = re.compile(
+    r"\bdef\s+(lambda_handler|handler)\s*\(\s*event\s*,\s*context\b"
+    r"|\bfunctions_framework\b|\bazure\.functions\b|\bmangum\b"
+)
+WORKER_RE = re.compile(r"@(?:\w+\.)?(?:shared_task|task)\b|\bfrom\s+celery\b|\bfrom\s+rq\b")
+BACKGROUND_RE = re.compile(r"background\s*=\s*True|SOMIA_BACKGROUND_SUBMIT")
+FLUSH_RE = re.compile(r"\bflush\s*\(")
+
+
+def check_delivery(root: Path, report: Report) -> None:
+    """Background runs (start_run(background=True), SomiaCallbackHandler) must be
+    flushed in processes that are frozen or killed instead of exiting."""
+    risky: list[str] = []
+    handler_without_flush: list[str] = []
+    for path in _iter_python_files(root):
+        text = _read(path)
+        rel = str(path.relative_to(root))
+        if "class SomiaCallbackHandler" in text or Path(rel).parts[:2] == ("src", "somia"):
+            continue
+        if "somia" not in text.lower():
+            continue
+        background = bool(BACKGROUND_RE.search(text)) or "SomiaCallbackHandler(" in text
+        frozen = bool(SERVERLESS_RE.search(text) or WORKER_RE.search(text))
+        has_flush = bool(FLUSH_RE.search(text))
+        if background and frozen and not has_flush:
+            risky.append(rel)
+        if "SomiaCallbackHandler(" in text and ".close()" in text and not has_flush:
+            handler_without_flush.append(rel)
+    if risky:
+        report.add(
+            "warn",
+            "delivery_flush",
+            "background Somia runs in serverless / worker code without flush(): "
+            + ", ".join(sorted(risky)[:5])
+            + " — call somia.flush() / handler.flush() before returning",
+        )
+    if handler_without_flush:
+        report.add(
+            "warn",
+            "handler_flush",
+            "SomiaCallbackHandler client closed without handler.flush(): "
+            + ", ".join(sorted(handler_without_flush)[:5])
+            + " — pending runs can be dropped",
+        )
+    if not risky and not handler_without_flush:
+        report.add("ok", "delivery", "no unflushed background Somia delivery detected")
+
+    for name in (".env.example", ".env.production", "app.yaml", "serverless.yml"):
+        candidate = root / name
+        if candidate.exists() and re.search(
+            r"^\s*SOMIA_TEST_RUN\s*[:=]\s*['\"]?(1|true|yes|on)\b",
+            _read(candidate),
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            report.add(
+                "warn",
+                "test_run",
+                f"SOMIA_TEST_RUN is enabled in {name} — keep it off outside setup/debugging",
+            )
+
+
 def check_instrumentation(root: Path, report: Report) -> None:
     files = _iter_python_files(root)
     callback_files: list[str] = []
-    log_run_files: list[str] = []
+    trace_logging_files: list[str] = []
     start_run_files: list[str] = []
     link_files: list[str] = []
     replace_config = False
@@ -148,15 +209,20 @@ def check_instrumentation(root: Path, report: Report) -> None:
     for path in files:
         text = _read(path)
         rel = str(path.relative_to(root))
-        # SDK implementation itself calls log_run from the handler — skip it.
+        # SDK implementation itself calls log_trace/log_run from the handler — skip it.
         if "class SomiaCallbackHandler" in text:
             continue
         if not _is_app_code(rel):
             continue
         if "SomiaCallbackHandler" in text:
             callback_files.append(rel)
-        if re.search(r"\.log_run\s*\(", text):
-            log_run_files.append(rel)
+        if (
+            re.search(r"\.log_trace\s*\(", text)
+            or re.search(r"\.log_run\s*\(", text)
+            or re.search(r"\.log_traces\s*\(", text)
+            or re.search(r"\.import_traces_from_file\s*\(", text)
+        ):
+            trace_logging_files.append(rel)
         if re.search(r"\b(start_run|start_aisa_run)\s*\(", text):
             start_run_files.append(rel)
         if "link_child_pipeline_run" in text:
@@ -166,7 +232,7 @@ def check_instrumentation(root: Path, report: Report) -> None:
             if "SomiaCallbackHandler" in text or "somia" in text.lower():
                 replace_config = True
 
-    manual_files = sorted(set(log_run_files) | set(start_run_files))
+    manual_files = sorted(set(trace_logging_files) | set(start_run_files))
     if callback_files and manual_files:
         # Same file is a strong smell; different files may be different agents
         overlap = set(callback_files) & set(manual_files)
@@ -174,14 +240,14 @@ def check_instrumentation(root: Path, report: Report) -> None:
             report.add(
                 "error",
                 "dual_instrument",
-                "same file uses SomiaCallbackHandler and start_run/log_run: "
+                "same file uses SomiaCallbackHandler and start_run/log_trace: "
                 + ", ".join(sorted(overlap)),
             )
         else:
             report.add(
                 "warn",
                 "dual_instrument",
-                "repo has both SomiaCallbackHandler and start_run/log_run — confirm they "
+                "repo has both SomiaCallbackHandler and start_run/log_trace — confirm they "
                 "are not on the same execution path",
             )
     elif callback_files:
@@ -197,17 +263,17 @@ def check_instrumentation(root: Path, report: Report) -> None:
             "instrumentation",
             "start_run present in: " + ", ".join(start_run_files[:5]),
         )
-    elif log_run_files:
+    elif trace_logging_files:
         report.add(
             "ok",
             "instrumentation",
-            "log_run present in: " + ", ".join(log_run_files[:5]),
+            "trace logging calls present in: " + ", ".join(trace_logging_files[:5]),
         )
     else:
         report.add(
             "warn",
             "instrumentation",
-            "no application SomiaCallbackHandler, start_run, or log_run found "
+            "no application SomiaCallbackHandler, start_run, or log_trace found "
             "(ok if this repo only vendors the SDK)",
         )
 
@@ -276,6 +342,29 @@ def check_live(report: Report) -> None:
                 )
             except Exception as exc:
                 report.add("warn", "live", f"workspaces call failed: {exc}")
+
+            # Logging health (somia >= 0.1.0a6) when the agent is configured.
+            if not hasattr(client, "logging"):
+                report.add(
+                    "warn", "logging_status",
+                    "installed somia has no client.logging (needs >= 0.1.0a6)",
+                )
+            elif os.getenv("SOMIA_AGENT_SLUG") and os.getenv("SOMIA_WORKSPACE_ID"):
+                try:
+                    status = client.logging.status()
+                    latest = status.latest_test
+                    report.add(
+                        "ok", "logging_status",
+                        "latest test execution: "
+                        + (str(latest.trace_id) if latest else "none yet"),
+                    )
+                    for rejection in list(status.rejections)[:5]:
+                        report.add(
+                            "warn", "rejection",
+                            f"{rejection.code}: {rejection.message} Hint: {rejection.hint}",
+                        )
+                except Exception as exc:
+                    report.add("warn", "logging_status", f"logging status failed: {exc}")
     except Exception as exc:
         report.add("error", "live", f"live check failed: {exc}")
 
@@ -299,6 +388,7 @@ def main() -> int:
     check_dependency(report)
     check_secrets(root, report)
     check_instrumentation(root, report)
+    check_delivery(root, report)
     if args.live:
         check_live(report)
 

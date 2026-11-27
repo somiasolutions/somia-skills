@@ -4,12 +4,17 @@ Use for non-LangGraph agents, or LangGraph graphs that call custom LLMs/tools
 (not LangChain callbacks). Keep Somia failures fail-open.
 
 Contract (start_run implements this):
-- One user-visible execution → one log_run.
+- One user-visible execution → one log_trace.
 - Top-level input/output on the run card AND mirrored on the root span.
 - Prefer eval-eligible input/output (replayable as validation examples / agent_fn)
   and debug-useful spans (what/how). Ask if that mapping is non-obvious.
-- log_run status: SUCCESS|FAILED; trace/span status: OK|ERROR.
+- log_trace status: SUCCESS|FAILED; trace/span status: OK|ERROR.
 - Prefer JSON-serializable dicts for input/output.
+
+Delivery (choose from the runtime — see references/monitoring.md → "Delivery"):
+- Web service answering users: background=True (returns at once; flushed at exit).
+- Serverless / task workers: background=True AND somia.flush() before returning.
+- Scripts / CLIs: default inline delivery is fine.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable
 
+import somia
 from somia import llm_span, node_span, start_run, tool_span
 
 
@@ -27,13 +33,19 @@ def run_agent_with_somia(
     agent_slug: str | None = None,
     agent_version: str | None = None,
     metadata: dict | None = None,
+    background: bool | None = None,
 ) -> Any:
-    """Invoke ``invoke_agent(user_input)`` and log one Somia root run."""
+    """Invoke ``invoke_agent(user_input)`` and log one Somia root run.
+
+    ``background=True`` (or SOMIA_BACKGROUND_SUBMIT=true) sends the run from a
+    background thread so the caller never waits on Somia.
+    """
     run = start_run(
         user_input,
         agent_slug=agent_slug,
         agent_version=agent_version,
         metadata=metadata,
+        background=background,
     )
     try:
         with node_span("agent"):
@@ -43,6 +55,22 @@ def run_agent_with_somia(
     except Exception as exc:
         run.submit_failure(exc)
         raise
+
+
+def handler_with_somia(event: dict, context: Any = None) -> Any:
+    """Serverless (AWS Lambda / Cloud Run / Cloud Functions) or task-worker shape.
+
+    The process may be frozen as soon as this returns, so pending background
+    runs must be flushed first — in ``finally`` so failures are delivered too.
+    """
+    try:
+        return run_agent_with_somia(
+            user_input={"question": event.get("question")},
+            invoke_agent=lambda payload: {"answer": f"echo: {payload['question']}"},
+            background=True,
+        )
+    finally:
+        somia.flush(timeout=5)  # True when everything was delivered; never raises
 
 
 def example() -> None:
